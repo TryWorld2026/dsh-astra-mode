@@ -153,6 +153,13 @@ function walkProtected(
 
 function findGitDir(start: string): string | null {
   let dir = resolve(start);
+  // A missing workdir must not inherit the HEAD of an unrelated ancestor repository
+  // (on POSIX a relative-looking path such as "C:/repo" resolves under the process cwd).
+  try {
+    if (!statSync(dir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
   for (let depth = 0; depth < 16; depth += 1) {
     const candidate = join(dir, '.git');
     if (existsSync(candidate)) {

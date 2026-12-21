@@ -30,6 +30,13 @@ afterEach(() => {
 });
 
 describe('verification baseline', () => {
+  it('does not borrow an ancestor repository HEAD for a missing workdir', () => {
+    const missing = join('.', `astra-missing-workdir-${process.pid}-${Date.now()}`);
+    const baseline = captureBaseline(missing, 'npm test', 321);
+    expect(baseline.gitHead).toBeNull();
+    expect(baseline.files).toEqual({});
+  });
+
   it('captures protected tests, config, command-referenced scripts and git HEAD', () => {
     const dir = makeProject();
     const baseline = captureBaseline(dir, 'node scripts/verify.js', 123);
