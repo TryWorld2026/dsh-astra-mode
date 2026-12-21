@@ -1,0 +1,4 @@
+- insert:
+    - id: astra-mode
+      name: dsh-astra-mode
+      config: {}
