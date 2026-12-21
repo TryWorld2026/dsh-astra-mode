@@ -1,0 +1,7 @@
+url: https://github.com/TryWorld2026/dsh-astra-mode
+name: TryWorld2026/dsh-astra-mode
+category: workflow
+description:
+  en: An infinity switch, an exit-code acceptance gate, and automatic pause brakes for native DeepSeek Harness goals.
+  zh: 给 DeepSeek Harness 原生 goal 模式加上一键 ∞ 待命、退出码验收闸门与自动暂停刹车。
+icon: https://raw.githubusercontent.com/TryWorld2026/dsh-astra-mode/main/docs/assets/icon.png

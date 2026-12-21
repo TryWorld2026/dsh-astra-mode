@@ -9,9 +9,13 @@
 
 [中文 README](./README.md)
 
-![Real DSH desktop run: native goal round 1 completed, acceptance exited 0 in 652 ms](docs/screenshots/verified-panel.png)
+![Real DSH Desktop 0.2.1 run: the model fixed the cube function, acceptance exited 0 in 754 ms with 0 failures](docs/screenshots/verified-panel.png)
 
-> Real DSH 0.3.0-rc.4 desktop screenshot (navigation sidebar cropped out): the model fixed `.e2e-real/project/mul.cjs` and requested completion; the gate actually ran the acceptance command, passed it, and the panel shows the exit code, duration and output tail. See the [other screenshot](docs/screenshots/one-click-pending.png) for the quieter one-click Ready state with the panel closed.
+> Real 0.2.1 run (DSH Desktop 0.3.0-rc.4 · Windows · DeepSeek V4.1 Flash · OpenCode Go; navigation sidebar cropped out): one click on ∞, then an ordinary message in the composer. The model fixed `.e2e-real/demo/cube.cjs` and requested completion; the gate actually ran `node .e2e-real/demo/verify.cjs`, exited 0 in 754 ms with 0 failures. See the [other screenshot](docs/screenshots/one-click-pending.png) for the quieter Ready state with the panel closed.
+
+▶ **[Watch the 30-second demo](docs/assets/demo.mp4)** (1280×720, silent, downloadable or embeddable) · 🌐 **[Landing page](https://TryWorld2026.github.io/dsh-astra-mode/)** (install, mechanics, real run and limits)
+
+[![30-second demo poster: the model edits code, the gate checks the result](docs/assets/demo-poster.png)](docs/assets/demo.mp4)
 
 ## What it fixes
 
@@ -49,7 +53,7 @@ dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
 
 GitHub repository: <https://github.com/TryWorld2026/dsh-astra-mode> (for Git installs, the `npm install` `prepare` script builds `dist`).
 
-Restart the profile afterwards. On an isolated DSH 0.3.0-rc.4 web profile, `scripts/mock-llm.mjs` drove the full failure/brake path: first acceptance failure denied, three stalled rounds paused the goal, a human resumed it, and the retry passed verification. On desktop DSH 0.3.0-rc.4, a real model was driven through the one-click flow (0.1.0 run): clicking ∞ only entered pending (no panel), sending an ordinary composer task auto-created a native goal, the model edited the file and called `update_goal(complete)`, the gate actually ran the acceptance command (exit 0, 652 ms), and the UI showed **done · verified** with the output tail. Version 0.2.1 repeated the real-model check through consecutive-failure auto-pause, human Resume, a denied retry and a final passing verification (see CHANGELOG).
+Restart the profile afterwards. On an isolated DSH 0.3.0-rc.4 web profile, `scripts/mock-llm.mjs` drove the full failure/brake path: first acceptance failure denied, three stalled rounds paused the goal, a human resumed it, and the retry passed verification. On desktop DSH 0.3.0-rc.4, a real model was driven through the complete flow: clicking ∞ only entered pending (no panel), sending an ordinary composer task auto-created a native goal, the model edited the file and called `update_goal(complete)`, and the gate actually ran the acceptance command. Two real 0.2.1 runs covered: (1) consecutive-failure auto-pause → human Resume → a deliberately failing acceptance denied → the model kept working → the third acceptance passed with exit 0 in 815 ms; (2) a fresh session from one-click pending to a verified completion, exit 0 in 754 ms with 0 failures (see [CHANGELOG](CHANGELOG.md)).
 
 The switch is a compact segmented control in the bottom composer toolbar (`conversation.input.left`, beside `Full access` and `+`): the **∞ main button** toggles one-click pending and opens the status panel; the **⌄ Advanced options** chevron opens the full form or the completed record. The main button is colour-coded by state (grey = off, terracotta pulse = running, amber = paused/unverified, green = verified, red = blocked). Colours use `light-dark()` against the host-provided `color-scheme` rather than the OS preference, so it follows the active Claude or DSH theme. The panel aligns with the control's left edge and stays over the conversation column.
 

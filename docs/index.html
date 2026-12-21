@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dsh-astra-mode — 让测试说了算。</title>
+  <meta name="description" content="DeepSeek Harness 的持久模式插件：点一下 ∞ 直接发任务，模型自己干；验收退出码为 0 才算完成，连续失败、停滞或超时会自动暂停。">
+  <meta name="theme-color" content="#0C2119">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="dsh-astra-mode — 让测试说了算。">
+  <meta property="og:description" content="点一下 ∞，把任务交给模型。它自己写、自己跑；验收通过，才算完成。">
+  <meta property="og:image" content="https://tryworld2026.github.io/dsh-astra-mode/assets/demo-poster.png">
+  <meta property="og:url" content="https://tryworld2026.github.io/dsh-astra-mode/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <script>document.documentElement.classList.add('js')</script>
+  <style>
+    :root {
+      --pine: #0c2119;
+      --pine-deep: #071712;
+      --pine-soft: #123026;
+      --paper: #f4efe3;
+      --paper-deep: #ebe4d2;
+      --ink: #142019;
+      --muted: #55635a;
+      --orange: #f2643b;
+      --orange-bright: #ff7952;
+      --orange-ink: #b8421f;
+      --mint: #8ce0b5;
+      --green: #157a53;
+      --cream: #f7f2e7;
+      --cool: #b8c9bf;
+      --line-dark: rgba(247, 242, 231, .14);
+      --line-light: rgba(20, 32, 25, .14);
+      --sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
+      --max: 1200px;
+      --gutter: clamp(20px, 5vw, 48px);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow-x: hidden;
+    }
+    ::selection { background: var(--orange); color: var(--pine-deep); }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; }
+    img, video { max-width: 100%; display: block; }
+    code, pre { font-family: var(--mono); }
+    :focus-visible { outline: 2px solid var(--orange); outline-offset: 4px; border-radius: 4px; }
+    .wrap { width: min(var(--max), calc(100% - var(--gutter) * 2)); margin-inline: auto; }
+    .mono { font-family: var(--mono); }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    .js [data-reveal] {
+      opacity: 0; transform: translateY(20px);
+      transition: opacity .65s cubic-bezier(.2, .7, .2, 1), transform .65s cubic-bezier(.2, .7, .2, 1);
+      transition-delay: var(--delay, 0ms);
+    }
+    .js [data-reveal].is-visible { opacity: 1; transform: none; }
+
+    /* Navigation */
+    .nav {
+      position: fixed; inset: 0 0 auto; z-index: 50;
+      background: rgba(8, 25, 18, .82);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
+      backdrop-filter: blur(18px) saturate(140%);
+      border-bottom: 1px solid rgba(247, 242, 231, .09);
+    }
+    .nav-inner { height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .brand { display: inline-flex; align-items: center; gap: 11px; color: var(--cream); }
+    .brand-mark { color: var(--orange); font: 700 35px/1 var(--sans); transform: translateY(-1px); }
+    .brand-name { font: 700 16px/1 var(--mono); letter-spacing: .01em; }
+    .brand-tag { font-size: 11px; color: var(--mint); border: 1px solid rgba(140, 224, 181, .32); padding: 3px 7px; border-radius: 5px; line-height: 1; }
+    .nav-links { display: flex; align-items: center; gap: 28px; font-size: 14px; color: #c3d0c8; }
+    .nav-links a { transition: color .2s ease; }
+    .nav-links a:hover { color: var(--cream); }
+    .nav-gh {
+      display: inline-flex; align-items: center; gap: 8px; color: var(--cream) !important;
+      border: 1px solid rgba(247, 242, 231, .22); padding: 8px 14px; border-radius: 999px;
+      transition: border-color .2s ease, background .2s ease !important;
+    }
+    .nav-gh:hover { border-color: var(--orange); background: rgba(242, 100, 59, .1); }
+    .nav-gh svg { width: 16px; height: 16px; }
+
+    /* Hero */
+    .hero {
+      position: relative; isolation: isolate; overflow: hidden;
+      color: var(--cream);
+      background:
+        radial-gradient(circle at 86% 6%, rgba(242, 100, 59, .2), transparent 34%),
+        radial-gradient(circle at 6% 96%, rgba(21, 122, 83, .32), transparent 38%),
+        linear-gradient(155deg, #091b14 0%, #102d23 55%, #0c2119 100%);
+      padding: clamp(126px, 13vw, 168px) 0 clamp(72px, 9vw, 112px);
+    }
+    .hero-grid {
+      position: absolute; inset: 0; z-index: -1; pointer-events: none;
+      background-image:
+        linear-gradient(rgba(247, 242, 231, .04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(247, 242, 231, .04) 1px, transparent 1px);
+      background-size: 64px 64px;
+      -webkit-mask-image: radial-gradient(ellipse at 45% 42%, #000 8%, transparent 72%);
+      mask-image: radial-gradient(ellipse at 45% 42%, #000 8%, transparent 72%);
+    }
+    .hero-inner { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); align-items: center; gap: clamp(32px, 5vw, 76px); }
+    .hero-copy { position: relative; z-index: 2; }
+    .eyebrow-pill {
+      display: inline-flex; align-items: center; gap: 10px; color: var(--mint);
+      font-size: 13px; font-weight: 600; letter-spacing: .06em;
+      border: 1px solid rgba(140, 224, 181, .25); background: rgba(140, 224, 181, .055);
+      padding: 7px 14px; border-radius: 999px;
+    }
+    .eyebrow-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px rgba(242, 100, 59, .15); }
+    h1 {
+      margin: 30px 0 0; font-weight: 900; letter-spacing: -.045em;
+      font-size: clamp(4.4rem, 8.6vw, 7.4rem); line-height: 1.02;
+    }
+    h1 .line { display: block; }
+    h1 .line:last-child { color: var(--orange); }
+    .hero-lead { margin: 30px 0 0; max-width: 34em; color: #d4dfd8; font-size: clamp(1.05rem, 1.45vw, 1.22rem); line-height: 1.85; }
+    .hero-lead strong { color: var(--cream); font-weight: 600; }
+    .hero-lead .inf { color: var(--orange); font-weight: 700; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 36px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      min-height: 50px; padding: 0 24px; border-radius: 999px; border: 1px solid transparent;
+      font-weight: 700; font-size: 15px; cursor: pointer;
+      transition: transform .2s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease;
+    }
+    .btn svg { width: 17px; height: 17px; }
+    .btn-primary { color: #1c130d; background: var(--orange); box-shadow: 0 12px 36px -10px rgba(242, 100, 59, .55); }
+    .btn-primary:hover { background: var(--orange-bright); transform: translateY(-2px); box-shadow: 0 16px 40px -10px rgba(242, 100, 59, .65); }
+    .btn-ghost { color: var(--cream); background: rgba(247, 242, 231, .055); border-color: rgba(247, 242, 231, .2); }
+    .btn-ghost:hover { border-color: rgba(140, 224, 181, .55); background: rgba(140, 224, 181, .08); transform: translateY(-2px); }
+    .hero-command {
+      display: inline-flex; align-items: center; gap: 12px; max-width: 100%;
+      margin-top: 34px; padding: 9px 10px 9px 17px;
+      background: rgba(4, 15, 11, .58); border: 1px solid var(--line-dark); border-radius: 14px;
+      font: 500 13.5px/1.5 var(--mono); color: #d8e4dc;
+    }
+    .hero-command .prompt { color: var(--orange); user-select: none; }
+    .hero-command code { white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .copy-btn {
+      flex: none; display: inline-flex; align-items: center; gap: 6px;
+      color: var(--cool); background: rgba(247, 242, 231, .07); border: 1px solid rgba(247, 242, 231, .12);
+      border-radius: 9px; padding: 6px 11px; font: 600 12px/1.4 var(--sans); cursor: pointer;
+      transition: color .2s, background .2s, border-color .2s;
+    }
+    .copy-btn:hover { color: var(--cream); background: rgba(247, 242, 231, .13); border-color: rgba(247, 242, 231, .25); }
+    .copy-btn.copied { color: var(--mint); border-color: rgba(140, 224, 181, .4); }
+    .copy-btn svg { width: 13px; height: 13px; }
+    .hero-proof { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 26px; padding: 0; list-style: none; color: #a9bdb1; font-size: 13px; }
+    .hero-proof li { display: inline-flex; align-items: center; gap: 7px; }
+    .hero-proof li::before { content: "✓"; color: var(--mint); font-weight: 700; font-size: 12px; }
+
+    .hero-visual { position: relative; z-index: 1; }
+    .hero-visual::before {
+      content: "∞"; position: absolute; z-index: -1; right: -15%; top: -22%;
+      font: 500 430px/1 "Segoe UI Light", "Microsoft YaHei", sans-serif;
+      color: rgba(242, 100, 59, .075); pointer-events: none;
+    }
+    .shot-frame {
+      position: relative; background: #fff; border-radius: 20px; overflow: hidden;
+      border: 1px solid rgba(247, 242, 231, .22);
+      box-shadow: 0 50px 90px -28px rgba(0, 0, 0, .72), 0 0 0 10px rgba(247, 242, 231, .035);
+      transform: rotate(.7deg);
+      transition: transform .5s cubic-bezier(.2, .7, .2, 1);
+    }
+    .shot-frame:hover { transform: rotate(0deg) translateY(-3px); }
+    .shot-frame img { width: 100%; height: auto; }
+    .float-tag {
+      position: absolute; z-index: 3; display: inline-flex; align-items: center; gap: 8px;
+      padding: 9px 14px; border-radius: 999px; color: var(--mint);
+      background: rgba(7, 23, 17, .9); border: 1px solid rgba(140, 224, 181, .32);
+      -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+      font: 600 12px/1.2 var(--mono); box-shadow: 0 14px 32px -10px rgba(0, 0, 0, .55);
+      animation: floaty 6s ease-in-out infinite;
+    }
+    .float-tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+    .tag-live { top: -17px; right: 22px; }
+    .tag-exit { left: -22px; bottom: 34px; color: #ffd9cd; border-color: rgba(242, 100, 59, .5); animation-delay: -3s; }
+    .tag-exit::before { background: var(--orange); }
+    @keyframes floaty { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+
+    /* Proof strip */
+    .proof-bar { background: var(--pine-deep); color: var(--cream); border-top: 1px solid rgba(247, 242, 231, .06); }
+    .proof-bar-inner { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .metric { display: flex; align-items: baseline; gap: 10px; padding: 25px 20px; border-left: 1px solid var(--line-dark); }
+    .metric:first-child { border-left: 0; padding-left: 0; }
+    .metric b { font: 700 clamp(1.35rem, 2.1vw, 1.7rem)/1.2 var(--mono); color: var(--orange); white-space: nowrap; }
+    .metric span { color: #a9bdb1; font-size: 13px; }
+    .metric.mint b { color: var(--mint); }
+
+    /* Shared sections */
+    .section { position: relative; padding: clamp(76px, 9vw, 124px) 0; }
+    .section-head { max-width: 880px; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 10px; color: var(--orange-ink); font: 700 12px/1.2 var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; width: 22px; height: 2px; background: currentColor; border-radius: 2px; }
+    .eyebrow.on-dark { color: var(--orange); }
+    h2 { margin: 20px 0 0; font-weight: 900; font-size: clamp(2.15rem, 4.7vw, 4rem); line-height: 1.14; letter-spacing: -.035em; }
+    .section-lead { margin: 22px 0 0; max-width: 42em; color: var(--muted); font-size: clamp(1.02rem, 1.4vw, 1.18rem); line-height: 1.85; }
+    .section-lead code { font-size: .9em; background: rgba(20, 32, 25, .07); padding: 2px 6px; border-radius: 5px; }
+
+    /* Demo */
+    .demo { background: linear-gradient(180deg, #f6f1e6 0%, var(--paper) 100%); }
+    .demo-head { display: flex; align-items: end; justify-content: space-between; gap: 32px; flex-wrap: wrap; }
+    .demo-runtime { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font: 600 12px/1.2 var(--mono); padding-bottom: 7px; }
+    .demo-runtime::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px rgba(21, 122, 83, .12); }
+    .video-shell { position: relative; max-width: 1040px; margin: 46px auto 0; }
+    .video-shell::before {
+      content: ""; position: absolute; inset: 8% 5% -7%; z-index: -1;
+      background: var(--pine); opacity: .15; filter: blur(42px); border-radius: 40px;
+    }
+    .video-frame { aspect-ratio: 16 / 9; background: #071712; border-radius: clamp(16px, 2.2vw, 26px); overflow: hidden; box-shadow: 0 35px 70px -32px rgba(12, 33, 25, .62), 0 0 0 1px rgba(12, 33, 25, .12); }
+    .video-frame video { width: 100%; height: 100%; object-fit: cover; background: #071712; }
+    .chapters { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin-top: 26px; }
+    .chapter {
+      display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+      padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line-light);
+      background: rgba(255, 255, 255, .36); color: var(--ink); font-size: 13px; font-weight: 500;
+      transition: background .2s, color .2s, border-color .2s, transform .2s;
+    }
+    .chapter span { font: 700 11px/1 var(--mono); color: var(--orange-ink); }
+    .chapter:hover { background: #fff; border-color: rgba(184, 66, 31, .4); transform: translateY(-1px); }
+    .chapter.active { background: var(--pine); color: var(--cream); border-color: var(--pine); }
+    .chapter.active span { color: var(--orange); }
+    .demo-note { margin: 20px auto 0; max-width: 800px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.8; }
+    .demo-note b { color: var(--ink); font-weight: 600; }
+
+    /* How it works */
+    .how { background: #ece5d4; border-top: 1px solid rgba(20, 32, 25, .07); border-bottom: 1px solid rgba(20, 32, 25, .08); }
+    .how .section-head { max-width: 800px; }
+    .steps { margin-top: 50px; border-top: 1px solid rgba(20, 32, 25, .18); }
+    .step {
+      display: grid; grid-template-columns: 92px minmax(0, .92fr) minmax(0, 1.08fr); gap: clamp(18px, 3vw, 40px);
+      align-items: start; padding: clamp(26px, 3.2vw, 38px) 0; border-bottom: 1px solid rgba(20, 32, 25, .16);
+    }
+    .step-num { padding-top: 7px; font: 700 13px/1 var(--mono); color: var(--orange-ink); letter-spacing: .1em; }
+    .step h3 { margin: 0; font-size: clamp(1.35rem, 2.15vw, 1.95rem); line-height: 1.28; letter-spacing: -.025em; font-weight: 800; }
+    .step-body { color: #45534b; font-size: 1.02rem; line-height: 1.85; }
+    .step-body p { margin: 0; }
+    .step-body p + p { margin-top: 10px; }
+    .step-body code { font-size: .89em; background: rgba(20, 32, 25, .075); border: 1px solid rgba(20, 32, 25, .07); padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .ui-tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, .55); border: 1px solid rgba(20, 32, 25, .13); font-size: 12px; font-weight: 600; color: #34443b; }
+    .ui-tag.accent { color: var(--orange-ink); border-color: rgba(184, 66, 31, .28); background: rgba(242, 100, 59, .07); }
+    .ui-tag.green { color: #116541; border-color: rgba(21, 122, 83, .25); background: rgba(21, 122, 83, .07); }
+    .gate-card {
+      position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      gap: clamp(28px, 5vw, 64px); align-items: center; margin-top: 48px;
+      padding: clamp(28px, 5vw, 58px); border-radius: 30px; color: var(--cream); background: var(--pine);
+      box-shadow: 0 34px 60px -36px rgba(12, 33, 25, .55);
+    }
+    .gate-card::before {
+      content: ""; position: absolute; width: 420px; height: 420px; right: -160px; top: -220px; border-radius: 50%;
+      background: rgba(242, 100, 59, .17); filter: blur(80px); pointer-events: none;
+    }
+    .gate-card h3 { position: relative; margin: 16px 0 0; font-size: clamp(1.9rem, 3.4vw, 3rem); line-height: 1.16; letter-spacing: -.03em; font-weight: 900; }
+    .gate-card p { position: relative; margin: 18px 0 0; color: #c9d7cf; line-height: 1.85; }
+    .gate-list { position: relative; list-style: none; margin: 24px 0 0; padding: 0; display: grid; gap: 11px; }
+    .gate-list li { display: flex; gap: 11px; align-items: flex-start; color: #d8e3dc; font-size: .96rem; }
+    .gate-list .mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; font: 700 12px/1 var(--mono); margin-top: 2px; }
+    .gate-list .ok .mark { background: rgba(140, 224, 181, .14); color: var(--mint); }
+    .gate-list .no .mark { background: rgba(242, 100, 59, .16); color: var(--orange); }
+    .terminal {
+      position: relative; background: #07140f; border: 1px solid #254438; border-radius: 20px; overflow: hidden;
+      box-shadow: 0 28px 50px -24px rgba(0, 0, 0, .6); font: 500 13px/1.85 var(--mono); color: #cbd9d1;
+      transform: rotate(-.8deg);
+    }
+    .term-bar { display: flex; align-items: center; gap: 7px; padding: 14px 18px; border-bottom: 1px solid rgba(247, 242, 231, .08); }
+    .term-bar i { width: 10px; height: 10px; border-radius: 50%; background: #ff6b5e; }
+    .term-bar i:nth-child(2) { background: #f5b94c; }
+    .term-bar i:nth-child(3) { background: #4bc38b; }
+    .term-bar span { margin-left: 8px; color: #789689; font: 500 11px/1 var(--sans); }
+    .term-body { padding: 22px 24px 25px; overflow-x: auto; }
+    .term-body .row { white-space: nowrap; }
+    .term-body .c-dim { color: #7d9b8c; }
+    .term-body .c-orange { color: var(--orange); }
+    .term-body .c-mint { color: var(--mint); }
+    .term-body .c-red { color: #ff826b; }
+    .term-body .c-cream { color: var(--cream); }
+    .term-body .gap { height: 8px; }
+    .term-note { position: relative; margin-top: 12px; color: #8fa99c; font-size: 12px; text-align: right; }
+
+    /* Brakes */
+    .brakes { overflow: hidden; color: var(--cream); background: radial-gradient(circle at 90% 5%, rgba(242, 100, 59, .15), transparent 31%), radial-gradient(circle at 3% 100%, rgba(21, 122, 83, .25), transparent 35%), var(--pine); }
+    .brakes::after { content: "∞"; position: absolute; right: -4%; bottom: -31%; font: 500 520px/1 "Segoe UI Light", "Microsoft YaHei", sans-serif; color: rgba(247, 242, 231, .028); pointer-events: none; }
+    .brakes .section-lead { color: #c4d3ca; }
+    .brakes-grid { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 52px; }
+    .brake {
+      position: relative; overflow: hidden; padding: 30px 30px 32px; border-radius: 24px;
+      background: rgba(247, 242, 231, .045); border: 1px solid var(--line-dark);
+      transition: transform .25s ease, border-color .25s ease, background .25s ease;
+    }
+    .brake:hover { transform: translateY(-4px); border-color: rgba(242, 100, 59, .5); background: rgba(247, 242, 231, .062); }
+    .brake::before { content: ""; position: absolute; left: 30px; top: 0; width: 42px; height: 3px; background: var(--orange); border-radius: 0 0 3px 3px; }
+    .brake-kicker { color: var(--mint); font: 600 12px/1.4 var(--mono); letter-spacing: .04em; }
+    .brake h3 { margin: 14px 0 0; font-size: clamp(1.3rem, 2vw, 1.65rem); font-weight: 800; letter-spacing: -.02em; }
+    .brake-figure { display: flex; align-items: baseline; gap: 9px; margin-top: 22px; }
+    .brake-figure b { color: var(--orange); font-weight: 900; font-size: clamp(4rem, 6.8vw, 5.8rem); line-height: .95; letter-spacing: -.05em; }
+    .brake-figure span { color: var(--cream); font-weight: 700; font-size: 1.3rem; }
+    .brake p { margin: 17px 0 0; color: #bfd0c6; font-size: .96rem; line-height: 1.75; }
+    .brake p code { color: var(--mint); font-size: .9em; }
+    .brake-story { position: relative; z-index: 1; max-width: 900px; margin-top: 40px; padding: 4px 0 4px 22px; border-left: 3px solid var(--orange); color: #cdd9d1; line-height: 1.85; }
+    .brake-story strong { color: var(--cream); }
+    .brake-story code { color: var(--mint); font-size: .9em; }
+
+    /* Proof */
+    .proof { background: var(--paper); }
+    .proof-layout { display: grid; grid-template-columns: minmax(0, .93fr) minmax(0, 1.07fr); gap: clamp(36px, 6vw, 78px); align-items: start; }
+    .proof-copy { position: sticky; top: 104px; }
+    .proof-facts { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 26px 38px; margin-top: 34px; }
+    .proof-facts b { display: block; font: 700 1.7rem/1.2 var(--mono); color: var(--green); letter-spacing: -.03em; }
+    .proof-facts span { display: block; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+    .run-card {
+      position: relative; background: #fbf9f3; border: 1px solid rgba(20, 32, 25, .13); border-radius: 24px;
+      box-shadow: 0 32px 60px -38px rgba(12, 33, 25, .38); padding: clamp(24px, 3.3vw, 36px);
+    }
+    .run-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 21px; border-bottom: 1px dashed rgba(20, 32, 25, .2); }
+    .run-status { display: inline-flex; align-items: center; gap: 8px; color: var(--green); font-weight: 800; font-size: 1.05rem; }
+    .run-status .tick { display: inline-flex; align-items: center; justify-content: center; width: 25px; height: 25px; border-radius: 50%; background: var(--green); color: white; font-size: 13px; }
+    .run-version { color: var(--muted); font: 600 11px/1 var(--mono); }
+    .run-rows { display: grid; gap: 0; margin-top: 8px; }
+    .run-row { display: grid; grid-template-columns: 106px minmax(0, 1fr); gap: 14px; align-items: baseline; padding: 13px 0; border-bottom: 1px solid rgba(20, 32, 25, .085); }
+    .run-row dt { color: var(--muted); font-size: 12.5px; }
+    .run-row dd { margin: 0; font-size: .93rem; font-weight: 600; overflow-wrap: anywhere; }
+    .run-row dd code { font-size: .87em; font-weight: 500; background: rgba(20, 32, 25, .06); padding: 3px 7px; border-radius: 6px; }
+    .run-row .good { color: var(--green); font-family: var(--mono); font-weight: 700; }
+    .run-output { margin-top: 18px; background: #0d241b; color: #d5e3db; border-radius: 14px; padding: 17px 19px; font: 500 12px/1.85 var(--mono); overflow-x: auto; }
+    .run-output .p { color: var(--mint); }
+    .run-output .last { color: var(--orange); font-weight: 700; }
+    .run-foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 17px; color: var(--muted); font-size: 11.5px; }
+    .limits { margin-top: clamp(48px, 6vw, 76px); padding: clamp(26px, 4vw, 42px); background: rgba(255, 255, 255, .4); border: 1px solid rgba(20, 32, 25, .11); border-radius: 24px; }
+    .limits h3 { margin: 0; font-size: clamp(1.35rem, 2.1vw, 1.7rem); font-weight: 800; letter-spacing: -.02em; }
+    .limits-intro { margin: 9px 0 0; color: var(--muted); font-size: .94rem; }
+    .limits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 42px; margin-top: 26px; }
+    .limit { display: flex; gap: 13px; align-items: flex-start; }
+    .limit-mark { flex: none; width: 25px; height: 25px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: rgba(242, 100, 59, .1); color: var(--orange-ink); font: 700 13px/1 var(--mono); margin-top: 1px; }
+    .limit h4 { margin: 0; font-size: .98rem; font-weight: 700; }
+    .limit p { margin: 4px 0 0; color: #4d5b52; font-size: .9rem; line-height: 1.8; }
+    .limit code { font-size: .86em; background: rgba(20, 32, 25, .07); padding: 1px 5px; border-radius: 4px; }
+
+    /* Install */
+    .install { overflow: hidden; background: linear-gradient(155deg, #eae2d0 0%, #f2ecdd 100%); border-top: 1px solid rgba(20, 32, 25, .07); }
+    .install-layout { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: clamp(36px, 6vw, 76px); align-items: center; }
+    .install-steps { list-style: none; padding: 0; margin: 32px 0 0; display: grid; gap: 17px; }
+    .install-steps li { display: flex; gap: 14px; align-items: flex-start; color: #3e4c44; }
+    .install-steps .num { flex: none; width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--pine); color: var(--orange); font: 700 12px/1 var(--mono); margin-top: 2px; }
+    .install-steps strong { color: var(--ink); }
+    .install-panel { background: var(--pine); color: var(--cream); border-radius: 28px; padding: clamp(24px, 3.4vw, 38px); box-shadow: 0 38px 70px -36px rgba(12, 33, 25, .65); position: relative; overflow: hidden; }
+    .install-panel::before { content: ""; position: absolute; width: 280px; height: 280px; right: -140px; top: -170px; border-radius: 50%; background: rgba(242, 100, 59, .22); filter: blur(70px); pointer-events: none; }
+    .tabs { position: relative; display: flex; flex-wrap: wrap; gap: 6px; padding: 5px; background: rgba(247, 242, 231, .055); border: 1px solid rgba(247, 242, 231, .08); border-radius: 13px; }
+    .tab { border: 0; background: transparent; color: #b4c7bc; cursor: pointer; padding: 9px 14px; border-radius: 9px; font-weight: 600; font-size: 13px; transition: background .2s, color .2s; }
+    .tab:hover { color: var(--cream); }
+    .tab[aria-selected="true"] { color: var(--pine-deep); background: var(--cream); }
+    .tab:focus-visible { outline-color: var(--mint); }
+    .tab-panel { position: relative; padding-top: 23px; }
+    .tab-panel[hidden] { display: none; }
+    .panel-label { color: #b4c7bc; font-size: 13px; margin: 0 0 12px; }
+    .command-box { display: flex; align-items: center; gap: 12px; padding: 15px 14px 15px 18px; background: #071712; border: 1px solid rgba(140, 224, 181, .18); border-radius: 13px; }
+    .command-box code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--cream); font-size: 13px; font-weight: 500; scrollbar-width: thin; }
+    .command-box .prompt { color: var(--orange); margin-right: 7px; user-select: none; }
+    .panel-hint { margin: 13px 0 0; color: #96aca0; font-size: 12.5px; }
+    .panel-hint code { color: var(--mint); }
+    .panel-steps { margin: 0; padding-left: 20px; display: grid; gap: 11px; color: #d1ddd5; font-size: .94rem; line-height: 1.8; }
+    .panel-steps strong { color: var(--cream); }
+    .panel-steps code { color: var(--mint); font-size: .9em; background: rgba(140, 224, 181, .08); padding: 2px 6px; border-radius: 5px; }
+    .download-link { display: inline-flex; align-items: center; gap: 9px; background: var(--orange); color: #1c130d; font-weight: 800; padding: 12px 19px; border-radius: 11px; transition: background .2s, transform .2s; }
+    .download-link:hover { background: var(--orange-bright); transform: translateY(-2px); }
+    .download-link svg { width: 16px; height: 16px; }
+    .panel-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 16px; color: var(--cool); font-size: 13px; }
+    .panel-links a { color: var(--mint); border-bottom: 1px solid rgba(140, 224, 181, .3); padding-bottom: 1px; transition: border-color .2s; }
+    .panel-links a:hover { border-color: var(--mint); }
+    .install-foot { display: flex; align-items: center; gap: 9px; margin-top: 22px; color: #a8bcb0; font-size: 12.5px; }
+    .install-foot::before { content: "●"; color: var(--mint); font-size: 9px; }
+
+    /* Footer */
+    .footer { background: var(--pine-deep); color: #96aca0; padding: 46px 0 30px; }
+    .footer-top { display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding-bottom: 28px; border-bottom: 1px solid rgba(247, 242, 231, .09); }
+    .footer-brand { display: inline-flex; align-items: center; gap: 11px; color: var(--cream); }
+    .footer-brand .brand-mark { font-size: 31px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 10px 24px; font-size: 13px; }
+    .footer-links a { transition: color .2s; }
+    .footer-links a:hover { color: var(--cream); }
+    .footer-bottom { display: flex; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; padding-top: 22px; font-size: 12px; }
+    .footer-bottom .tagline { color: var(--orange); font-weight: 600; }
+
+    @media (max-width: 980px) {
+      .hero-inner { grid-template-columns: 1fr; gap: 56px; }
+      .hero-copy { max-width: 680px; }
+      .hero-visual { width: min(100%, 620px); margin-inline: auto; }
+      .tag-exit { left: -10px; }
+      .proof-bar-inner { grid-template-columns: repeat(2, 1fr); }
+      .metric:nth-child(3) { border-left: 0; padding-left: 0; }
+      .metric:nth-child(n+3) { border-top: 1px solid var(--line-dark); }
+      .proof-layout, .install-layout { grid-template-columns: 1fr; }
+      .proof-copy { position: static; }
+      .gate-card { grid-template-columns: 1fr; }
+      .terminal { transform: none; max-width: 620px; }
+    }
+    @media (max-width: 800px) {
+      .nav-links a:not(.nav-gh) { display: none; }
+      .brand-tag { display: none; }
+      .brakes-grid { grid-template-columns: 1fr; max-width: 560px; }
+      .brake-figure b { font-size: 4.5rem; }
+      .step { grid-template-columns: 62px minmax(0, 1fr); gap: 16px; }
+      .step-body { grid-column: 2; }
+      .step-num { grid-row: 1; }
+      .limits-grid { grid-template-columns: 1fr; }
+      .hero-command { width: 100%; justify-content: space-between; }
+      .hero-command code { font-size: 12px; }
+    }
+    @media (max-width: 560px) {
+      .nav-inner { height: 62px; }
+      .brand-name { font-size: 14px; }
+      .nav-gh { padding: 7px 11px; font-size: 12px !important; }
+      .hero { padding-top: 112px; }
+      .hero-actions .btn { flex: 1 1 auto; }
+      .hero-command { padding-left: 13px; padding-right: 8px; gap: 8px; }
+      .hero-command code { flex: 1; min-width: 0; font-size: 11px; line-height: 1.55; white-space: normal; overflow-wrap: anywhere; overflow-x: visible; }
+      .hero-command .copy-btn { flex: none; padding: 7px 9px; font-size: 12px; }
+      .hero-proof { gap: 8px 16px; }
+      .float-tag { font-size: 10.5px; padding: 8px 11px; }
+      .tag-live { right: 12px; top: -15px; }
+      .tag-exit { left: -4px; bottom: 20px; }
+      .proof-bar-inner { grid-template-columns: 1fr 1fr; }
+      .metric { padding: 18px 12px; flex-direction: column; gap: 4px; }
+      .metric:first-child, .metric:nth-child(3) { padding-left: 0; }
+      .chapters { justify-content: flex-start; }
+      .chapter { font-size: 12px; padding: 7px 11px; }
+      .step { grid-template-columns: 1fr; gap: 7px; }
+      .step-body { grid-column: auto; }
+      .proof-facts { gap: 20px 26px; }
+      .run-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+      .run-row { grid-template-columns: 82px minmax(0, 1fr); }
+      .command-box { align-items: flex-start; flex-direction: column; }
+      .command-box code { width: 100%; white-space: normal; overflow-wrap: anywhere; overflow-x: visible; line-height: 1.6; }
+      .command-box .copy-btn { align-self: flex-end; }
+      .tab { padding: 8px 11px; font-size: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      .js [data-reveal] { opacity: 1; transform: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="nav" aria-label="主导航">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top" aria-label="dsh-astra-mode 首页">
+        <span class="brand-mark" aria-hidden="true">∞</span>
+        <span class="brand-name">dsh-astra-mode</span>
+        <span class="brand-tag">v0.2.1</span>
+      </a>
+      <div class="nav-links">
+        <a href="#demo">30 秒演示</a>
+        <a href="#how">它怎么工作</a>
+        <a href="#brakes">自动刹车</a>
+        <a href="#install">安装</a>
+        <a class="nav-gh" href="https://github.com/TryWorld2026/dsh-astra-mode" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main">
+    <header class="hero" id="top">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <span class="eyebrow-pill">DeepSeek Harness 持久模式插件</span>
+          <h1><span class="line">让测试</span><span class="line">说了算。</span></h1>
+          <p class="hero-lead">点一下 <span class="inf">∞</span>，把任务交给模型。它自己写、自己跑；<br><strong>验收通过，才算完成。</strong></p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#install">
+              安装 0.2.1
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+            <a class="btn btn-ghost" href="#demo">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5Z"/></svg>
+              看 30 秒演示
+            </a>
+          </div>
+          <div class="hero-command">
+            <code><span class="prompt">$</span> dsh plugin --profile web add dsh-astra-mode@0.2.1</code>
+            <button class="copy-btn" type="button" data-copy="dsh plugin --profile web add dsh-astra-mode@0.2.1" aria-label="复制安装命令">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+              <span>复制</span>
+            </button>
+          </div>
+          <ul class="hero-proof" aria-label="项目要点">
+            <li>MIT 开源</li>
+            <li>118 项自动化测试</li>
+            <li>原生 goal 循环</li>
+            <li>DSH 0.3.x</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual">
+          <div class="shot-frame">
+            <img src="screenshots/verified-panel.png" width="960" height="808" alt="DSH Desktop 真实界面：底部工具栏显示 ∞ 已验收完成，面板中 exit 0、754 ms 和 cube contract ok 清晰可见。" fetchpriority="high">
+          </div>
+          <span class="float-tag tag-live">真实运行 · DSH Desktop</span>
+          <span class="float-tag tag-exit">exit 0 · 754 ms</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="proof-bar" aria-label="项目数据">
+      <div class="wrap proof-bar-inner">
+        <div class="metric"><b>754 ms</b><span>真机验收耗时</span></div>
+        <div class="metric mint"><b>118</b><span>自动化测试用例</span></div>
+        <div class="metric"><b>3</b><span>种自动刹车</span></div>
+        <div class="metric mint"><b>0.2.1</b><span>当前 npm latest</span></div>
+      </div>
+    </section>
+
+    <section class="section demo" id="demo">
+      <div class="wrap">
+        <div class="demo-head" data-reveal>
+          <div class="section-head">
+            <span class="eyebrow">00 / Watch</span>
+            <h2>模型改代码，闸门看结果。</h2>
+            <p class="section-lead">30 秒，看一次从「点 ∞」到「已验收完成」的全过程。没有配音，关键画面都在屏幕上。</p>
+          </div>
+          <span class="demo-runtime">00:30 · 1280 × 720 · 30 fps</span>
+        </div>
+
+        <div class="video-shell" data-reveal style="--delay:90ms">
+          <div class="video-frame">
+            <video id="demo-video" controls playsinline preload="metadata" poster="assets/demo-poster.png" width="1280" height="720" aria-label="dsh-astra-mode 30 秒演示：一键待命、真实模型修复代码、验收通过，以及三种自动刹车。">
+              <source src="assets/demo.mp4" type="video/mp4">
+              你的浏览器不支持内嵌视频，可以<a href="assets/demo.mp4">直接下载演示视频</a>。
+            </video>
+          </div>
+        </div>
+
+        <div class="chapters" role="group" aria-label="视频章节" data-reveal style="--delay:150ms">
+          <button class="chapter active" type="button" data-seek="0"><span>00:00</span>开场</button>
+          <button class="chapter" type="button" data-seek="3.6"><span>00:04</span>一键待命</button>
+          <button class="chapter" type="button" data-seek="8.2"><span>00:08</span>一句话成目标</button>
+          <button class="chapter" type="button" data-seek="12.6"><span>00:13</span>闸门拒绝</button>
+          <button class="chapter" type="button" data-seek="18"><span>00:18</span>真实验收通过</button>
+          <button class="chapter" type="button" data-seek="23.4"><span>00:23</span>自动刹车</button>
+          <button class="chapter" type="button" data-seek="27"><span>00:27</span>安装</button>
+        </div>
+        <p class="demo-note" data-reveal>画面说明：<b>一键待命、发任务、最终验收</b>来自桌面 DSH 0.2.1 的真实运行；<b>00:13–00:18 的拒绝流程是机制示意</b>，用来说明退出码不为 0 时会发生什么。</p>
+      </div>
+    </section>
+
+    <section class="section how" id="how">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="eyebrow">01 / How it works</span>
+          <h2>不是替你写代码，<br>是盯着「做完」这件事。</h2>
+          <p class="section-lead">续跑仍然由 DSH 的原生 goal 驱动。Astra Mode 做三件事：把下一条消息挂成目标、在完成前跑验收、在该停的时候踩刹车。</p>
+        </div>
+
+        <div class="steps">
+          <article class="step" data-reveal>
+            <div class="step-num">01</div>
+            <h3>点一下 ∞，直接发任务</h3>
+            <div class="step-body">
+              <p>底栏的 ∞ 从「持久模式」变成「待命中」。不用打开面板，也不用重新写一遍提示词：你在输入框里发的下一条普通消息，会自动挂到这个原生 goal 上，成为它要完成的任务。</p>
+              <div class="tag-row"><span class="ui-tag accent">∞ 待命中</span><span class="ui-tag">下一条消息自动接管</span></div>
+            </div>
+          </article>
+          <article class="step" data-reveal>
+            <div class="step-num">02</div>
+            <h3>模型自己往下干</h3>
+            <div class="step-body">
+              <p>插件不替代模型循环。原生 goal 让 DSH 自己续跑，模型照常编辑文件、执行命令、检查结果。想要固定目标、预算或验收命令，再点 ∞ 旁边的 <code>⌄</code> 打开高级选项。</p>
+              <div class="tag-row"><span class="ui-tag green">DSH 原生 goal</span><span class="ui-tag">目标轮次有上限</span></div>
+            </div>
+          </article>
+          <article class="step" data-reveal>
+            <div class="step-num">03</div>
+            <h3>想「完成」？先过闸门</h3>
+            <div class="step-body">
+              <p>模型调用 <code>update_goal(action="complete")</code> 时，闸门会在当前会话的工作区运行你配置的验收命令。退出码是 <code>0</code> 才放行；不是 <code>0</code>，就拒绝完成，把输出尾部交还给模型继续修。</p>
+            </div>
+          </article>
+          <article class="step" data-reveal>
+            <div class="step-num">04</div>
+            <h3>通过，或者安全地停下</h3>
+            <div class="step-body">
+              <p>验收通过后，状态变成「已验收完成」，退出码、耗时和输出都留在面板里。超时、连续无进展、连续验收失败，都会自动暂停，等你点「继续」。</p>
+              <div class="tag-row"><span class="ui-tag green">已验收完成</span><span class="ui-tag accent">自动暂停 · 你来决定</span></div>
+            </div>
+          </article>
+        </div>
+
+        <div class="gate-card" data-reveal>
+          <div>
+            <span class="eyebrow on-dark">验收命令</span>
+            <h3>它只认退出码。</h3>
+            <p>默认验收命令在插件设置里写一次；每个目标也能在高级选项里单独覆盖。可以是 <code>npm test</code>，也可以是你自己写的契约检查脚本。</p>
+            <ul class="gate-list">
+              <li class="ok"><span class="mark">0</span><span>退出码 0：放行，记录为已验收完成。</span></li>
+              <li class="no"><span class="mark">≠0</span><span>非零退出码：拒绝完成，报错尾部回到模型手里。</span></li>
+              <li class="no"><span class="mark">!</span><span>超时、被取消、找不到 shell：都按失败处理，不会偷偷放行。</span></li>
+            </ul>
+          </div>
+          <div>
+            <div class="terminal" aria-label="验收命令终端输出示意">
+              <div class="term-bar"><i></i><i></i><i></i><span>你的验收命令 · 通过时示意</span></div>
+              <div class="term-body">
+                <div class="row"><span class="c-orange">$</span> <span class="c-cream">npm test</span></div>
+                <div class="gap"></div>
+                <div class="row c-mint">✓ 118 tests passed</div>
+                <div class="gap"></div>
+                <div class="row"><span class="c-dim">exit code</span> <span class="c-mint">0</span> <span class="c-dim">→</span> <span class="c-cream">已验收完成</span></div>
+              </div>
+            </div>
+            <p class="term-note">输出示意，实际内容由你的验收命令决定。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section brakes" id="brakes">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="eyebrow on-dark">02 / Brakes</span>
+          <h2>会干活，也要会停。</h2>
+          <p class="section-lead">模型说「做完了」不算数，插件说「继续跑」也不能没完没了。三种情况自动暂停，把决定权交还给你。</p>
+        </div>
+
+        <div class="brakes-grid">
+          <article class="brake" data-reveal>
+            <span class="brake-kicker">WALL CLOCK</span>
+            <h3>墙钟到点</h3>
+            <div class="brake-figure"><b>90</b><span>分钟</span></div>
+            <p>默认运行上限。到点自动暂停，不靠模型自己「记得停」。上限可按目标调整。</p>
+          </article>
+          <article class="brake" data-reveal style="--delay:90ms">
+            <span class="brake-kicker">NO PROGRESS</span>
+            <h3>原地打转</h3>
+            <div class="brake-figure"><b>3</b><span>轮</span></div>
+            <p>连续几轮没有实际的写入进展就暂停。模型可以思考，但不能只靠空转消耗轮次。</p>
+          </article>
+          <article class="brake" data-reveal style="--delay:180ms">
+            <span class="brake-kicker">FAILED GATE</span>
+            <h3>验收一直失败</h3>
+            <div class="brake-figure"><b>3</b><span>次</span></div>
+            <p>连续验收不通过达到上限就自动暂停。点「继续」会清零连续计数；<code>0</code> 可关闭这项刹车。</p>
+          </article>
+        </div>
+
+        <p class="brake-story" data-reveal><strong>这不是摆设。</strong> 在 0.2.0 的真实桌面测试里，验收命令因权限问题连续失败两次，插件当场自动暂停；0.2.1 修好了权限继承。恢复后，真实验收先故意返回失败、被闸门拒绝，模型继续修，下一次 <code>exit 0</code> 才放行。</p>
+      </div>
+    </section>
+
+    <section class="section proof" id="proof">
+      <div class="wrap">
+        <div class="proof-layout">
+          <div class="proof-copy" data-reveal>
+            <span class="eyebrow">03 / Evidence</span>
+            <h2>不是演示稿，<br>是一次真实运行。</h2>
+            <p class="section-lead">在桌面版 DSH 里新建会话，点一下 ∞，发一句普通任务。真实模型修好了函数，闸门真的执行了验收命令，然后才允许完成。</p>
+            <div class="proof-facts">
+              <div><b>118</b><span>自动化测试通过</span></div>
+              <div><b>4</b><span>CI 矩阵组合</span></div>
+              <div><b>0</b><span>新增运行时依赖</span></div>
+            </div>
+          </div>
+
+          <article class="run-card" data-reveal style="--delay:100ms">
+            <div class="run-head">
+              <span class="run-status"><span class="tick">✓</span>已验收完成</span>
+              <span class="run-version">REAL RUN · 2026-12-21</span>
+            </div>
+            <dl class="run-rows">
+              <div class="run-row"><dt>任务</dt><dd>修复 <code>.e2e-real/demo/cube.cjs</code> 的立方函数</dd></div>
+              <div class="run-row"><dt>模型</dt><dd>DeepSeek V4.1 Flash · OpenCode Go</dd></div>
+              <div class="run-row"><dt>宿主</dt><dd>DSH Desktop 0.3.0-rc.4 · Windows</dd></div>
+              <div class="run-row"><dt>验收命令</dt><dd><code>node .e2e-real/demo/verify.cjs</code></dd></div>
+              <div class="run-row"><dt>闸门结果</dt><dd><span class="good">exit 0</span> &nbsp;·&nbsp; 754 ms &nbsp;·&nbsp; 0 次失败</dd></div>
+            </dl>
+            <div class="run-output" aria-label="真实验收输出">
+              <div>PASS cube(3) = 27, expected 27</div>
+              <div>PASS cube(-2) = -8, expected -8</div>
+              <div>PASS cube(0) = 0, expected 0</div>
+              <div class="last">cube contract ok</div>
+            </div>
+            <div class="run-foot"><span>dsh-astra-mode v0.2.1</span><span>从「待命中」到「已验收完成」约 35 秒</span></div>
+          </article>
+        </div>
+
+        <div class="limits" data-reveal>
+          <h3>边界，先说清楚。</h3>
+          <p class="limits-intro">把它用在合适的任务上，比把它吹成万能更靠谱。</p>
+          <div class="limits-grid">
+            <div class="limit">
+              <span class="limit-mark">01</span>
+              <div><h4>验收命令会真的执行</h4><p>命令由你提供，可能修改文件、启动服务或访问网络。从 0.2.1 起它继承当前会话的沙箱权限：只读会话里仍然只读，完全权限下可以写工作区。</p></div>
+            </div>
+            <div class="limit">
+              <span class="limit-mark">02</span>
+              <div><h4>不填验收命令，就不会「已验收」</h4><p>留空时插件仍然提供原生 goal 续跑、墙钟和无进展刹车，但普通完成只会记为未验收，不会被包装成机器通过。</p></div>
+            </div>
+            <div class="limit">
+              <span class="limit-mark">03</span>
+              <div><h4>它不是模型级的 Astra</h4><p>插件不内置 token 或费用上限，也无法保证模型一定找到正确方案。刹车看墙钟、无进展轮次和连续验收失败；暂停后需要你判断。</p></div>
+            </div>
+            <div class="limit">
+              <span class="limit-mark">04</span>
+              <div><h4>待命状态只在内存里</h4><p>重启 DSH 后，待命和正在运行的轮次不会自动续上，需要重新点一下 ∞。真实验证目前集中在桌面 Windows 与少量项目，欢迎带你的项目来试。</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section install" id="install">
+      <div class="wrap install-layout">
+        <div data-reveal>
+          <span class="eyebrow">04 / Install</span>
+          <h2>现在，把下一句话<br>交给它。</h2>
+          <p class="section-lead">v0.2.1 已发布到 npm 和 GitHub Releases。装好插件、填上你的验收命令，然后点一下 ∞。</p>
+          <ol class="install-steps">
+            <li><span class="num">1</span><span><strong>安装并启用插件。</strong> 已经在用 DSH 的话，升级后重启一次。</span></li>
+            <li><span class="num">2</span><span><strong>在插件设置里填默认验收命令。</strong> 例如 <code>npm test</code>；留空也能用，只是不会标为已验收。</span></li>
+            <li><span class="num">3</span><span><strong>点 ∞ 待命，直接在对话框发任务。</strong> 剩下的交给模型和闸门。</span></li>
+          </ol>
+        </div>
+
+        <div class="install-panel" data-reveal style="--delay:100ms">
+          <div class="tabs" role="tablist" aria-label="安装方式">
+            <button class="tab" id="tab-cli" type="button" role="tab" aria-selected="true" aria-controls="panel-cli" tabindex="0">DSH Web / CLI</button>
+            <button class="tab" id="tab-desktop" type="button" role="tab" aria-selected="false" aria-controls="panel-desktop" tabindex="-1">DSH Desktop</button>
+            <button class="tab" id="tab-tgz" type="button" role="tab" aria-selected="false" aria-controls="panel-tgz" tabindex="-1">下载 tgz</button>
+          </div>
+          <div class="tab-panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
+            <p class="panel-label">已安装 DSH CLI 并创建了 <code>web</code> profile：</p>
+            <div class="command-box">
+              <code><span class="prompt">$</span>dsh plugin --profile web add dsh-astra-mode@0.2.1</code>
+              <button class="copy-btn" type="button" data-copy="dsh plugin --profile web add dsh-astra-mode@0.2.1" aria-label="复制 CLI 安装命令"><span>复制</span></button>
+            </div>
+            <p class="panel-hint">安装后在 DSH 的插件页启用；如果页面没有立刻出现新的 ∞ 控件，刷新或重启一次。</p>
+          </div>
+          <div class="tab-panel" id="panel-desktop" role="tabpanel" aria-labelledby="tab-desktop" hidden>
+            <ol class="panel-steps">
+              <li>打开 <strong>DSH Desktop → 插件 → 添加插件</strong>。</li>
+              <li>选择包名 <code>dsh-astra-mode</code>、GitHub 仓库或本地路径。</li>
+              <li>点 <strong>启用</strong>。插件通过工作区目录安装时，源码更新后可直接热重载。</li>
+            </ol>
+            <p class="panel-hint">桌面版由应用管理 profile；直接在终端对 desktop profile 执行 <code>dsh plugin add</code> 可能被拒绝，优先用应用内入口。</p>
+          </div>
+          <div class="tab-panel" id="panel-tgz" role="tabpanel" aria-labelledby="tab-tgz" hidden>
+            <p class="panel-label">离线包适合内网、固定版本或手工分发：</p>
+            <a class="download-link" href="https://github.com/TryWorld2026/dsh-astra-mode/releases/download/v0.2.1/dsh-astra-mode-0.2.1.tgz">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg>
+              下载 dsh-astra-mode-0.2.1.tgz
+            </a>
+            <div class="panel-links">
+              <a href="https://www.npmjs.com/package/dsh-astra-mode" target="_blank" rel="noopener">npm 包</a>
+              <a href="https://github.com/TryWorld2026/dsh-astra-mode/releases/tag/v0.2.1" target="_blank" rel="noopener">GitHub Release</a>
+              <a href="https://github.com/TryWorld2026/dsh-astra-mode/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG</a>
+            </div>
+            <p class="panel-hint">tarball 由 npm pack 生成，包含构建好的 host / client 和 MIT 许可证。</p>
+          </div>
+          <p class="install-foot">已在 DSH Desktop 0.3.0-rc.4 / Windows 上真实运行验证。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer-top">
+        <a class="footer-brand" href="#top" aria-label="回到顶部">
+          <span class="brand-mark" aria-hidden="true">∞</span>
+          <span class="brand-name">dsh-astra-mode</span>
+        </a>
+        <div class="footer-links">
+          <a href="https://github.com/TryWorld2026/dsh-astra-mode" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://www.npmjs.com/package/dsh-astra-mode" target="_blank" rel="noopener">npm</a>
+          <a href="https://github.com/TryWorld2026/dsh-astra-mode/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/TryWorld2026/dsh-astra-mode/issues" target="_blank" rel="noopener">Issues</a>
+          <a href="https://github.com/TryWorld2026/dsh-astra-mode/blob/main/README.md" target="_blank" rel="noopener">README</a>
+          <a href="https://github.com/TryWorld2026/dsh-astra-mode/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span class="tagline">模型负责干，测试说了算。</span>
+        <span>DeepSeek Harness 的第三方开源插件，与 DeepSeek 官方无关。 © 2026</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      // Copy buttons.
+      async function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+          try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+        }
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) {}
+        ta.remove();
+        return ok;
+      }
+      $$('.copy-btn').forEach(btn => {
+        const label = btn.querySelector('span');
+        const original = label ? label.textContent : '复制';
+        let timer;
+        btn.addEventListener('click', async () => {
+          const ok = await copyText(btn.dataset.copy || '');
+          if (label) label.textContent = ok ? '已复制' : '请手动复制';
+          btn.classList.toggle('copied', ok);
+          clearTimeout(timer);
+          timer = setTimeout(() => { if (label) label.textContent = original; btn.classList.remove('copied'); }, 1800);
+        });
+      });
+
+      // Tabs.
+      const tabs = $$('[role="tab"]');
+      function selectTab(tab, focus = false) {
+        tabs.forEach(t => {
+          const on = t === tab;
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+          t.tabIndex = on ? 0 : -1;
+          const panel = document.getElementById(t.getAttribute('aria-controls'));
+          if (panel) panel.hidden = !on;
+        });
+        if (focus) tab.focus();
+      }
+      tabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => selectTab(tab));
+        tab.addEventListener('keydown', e => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+          e.preventDefault();
+          let next = i;
+          if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+          if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+          if (e.key === 'Home') next = 0;
+          if (e.key === 'End') next = tabs.length - 1;
+          selectTab(tabs[next], true);
+        });
+      });
+
+      // Video chapters.
+      const video = document.getElementById('demo-video');
+      const chapters = $$('.chapter');
+      if (video) {
+        const times = chapters.map(c => Number(c.dataset.seek) || 0);
+        chapters.forEach((chapter, i) => {
+          chapter.addEventListener('click', () => {
+            try { video.currentTime = times[i]; } catch (_) {}
+            const p = video.play();
+            if (p && p.catch) p.catch(() => {});
+            video.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+          });
+        });
+        let raf = 0;
+        video.addEventListener('timeupdate', () => {
+          if (raf) return;
+          raf = requestAnimationFrame(() => {
+            raf = 0;
+            const t = video.currentTime + 0.05;
+            let active = 0;
+            for (let i = 0; i < times.length; i++) if (t >= times[i]) active = i;
+            chapters.forEach((c, i) => {
+              c.classList.toggle('active', i === active);
+              if (i === active) c.setAttribute('aria-current', 'true'); else c.removeAttribute('aria-current');
+            });
+          });
+        });
+      }
+
+      // Scroll reveal. Content is fully visible if JS or IntersectionObserver is unavailable.
+      const reveal = $$('[data-reveal]');
+      if (!('IntersectionObserver' in window) || reduceMotion) {
+        reveal.forEach(el => el.classList.add('is-visible'));
+      } else {
+        const io = new IntersectionObserver(entries => {
+          entries.forEach(entry => {
+            if (entry.isIntersecting) { entry.target.classList.add('is-visible'); io.unobserve(entry.target); }
+          });
+        }, { rootMargin: '0px 0px -7% 0px', threshold: 0.08 });
+        reveal.forEach(el => io.observe(el));
+      }
+    })();
+  </script>
+</body>
+</html>

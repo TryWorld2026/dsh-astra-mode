@@ -9,9 +9,13 @@
 
 [English README](./README.en.md)
 
-![DSH 桌面端真实运行：原生 goal 第 1 轮完成，验收退出码 0、耗时 652 ms](docs/screenshots/verified-panel.png)
+![DSH 桌面端 0.2.1 真实运行：模型修好 cube 函数，验收退出码 0、耗时 754 ms、0 次失败](docs/screenshots/verified-panel.png)
 
-> 真实 DSH 0.3.0-rc.4 桌面端截图（已裁去左侧栏）：模型修好 `.e2e-real/project/mul.cjs` 后请求完成，闸门实际运行验收命令并通过，面板显示退出码、耗时与输出尾部。仅收起面板后的“一键待命”状态见 [另一张截图](docs/screenshots/one-click-pending.png)。
+> 0.2.1 真实运行（DSH Desktop 0.3.0-rc.4 · Windows · DeepSeek V4.1 Flash · OpenCode Go，已裁去左侧栏）：点一下 ∞，在普通输入框发出任务；模型修好 `.e2e-real/demo/cube.cjs` 后请求完成，闸门实际运行 `node .e2e-real/demo/verify.cjs`，退出码 0、754 ms、0 次失败。仅收起面板后的“一键待命”状态见 [另一张截图](docs/screenshots/one-click-pending.png)。
+
+▶ **[看 30 秒演示](docs/assets/demo.mp4)**（1280×720，无声，可直接下载或内嵌） · 🌐 **[在线落地页](https://TryWorld2026.github.io/dsh-astra-mode/)**（安装、机制、真实运行与边界）
+
+[![30 秒演示封面：模型改代码，闸门看结果](docs/assets/demo-poster.png)](docs/assets/demo.mp4)
 
 ## 它解决什么
 
@@ -49,7 +53,7 @@ dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
 
 GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓库安装时，`npm install` 的 `prepare` 脚本会构建 `dist`）。
 
-安装后重启 DSH 对应 profile。在 DSH 0.3.0-rc.4 的隔离 web profile 上已用 `scripts/mock-llm.mjs`（本地 OpenAI 兼容脚本模型）走通完整失败/刹车链路：验收首次失败拒绝 → 连续 3 轮无进展自动暂停 → 人工恢复 → 再次验收通过。桌面 DSH 0.3.0-rc.4 上另用真实模型走通了一键流程（0.1.0 记录）：点击 ∞ 只进入待命、不弹面板 → 普通对话框发送修 bug 任务 → 插件自动创建原生 goal（界面显示运行中）→ 模型修改文件并调用 `update_goal(complete)` → 闸门真实运行验收命令（退出码 0，652 ms）→ 显示“已验收完成”和输出尾部。0.2.1 又用真实模型复验了连续失败自动暂停、恢复后的拒绝重试和最终通过（见 CHANGELOG）。
+安装后重启 DSH 对应 profile。在 DSH 0.3.0-rc.4 的隔离 web profile 上已用 `scripts/mock-llm.mjs`（本地 OpenAI 兼容脚本模型）走通完整失败/刹车链路：验收首次失败拒绝 → 连续 3 轮无进展自动暂停 → 人工恢复 → 再次验收通过。桌面 DSH 0.3.0-rc.4 上另用真实模型走通了完整流程：点击 ∞ 只进入待命、不弹面板 → 普通对话框发送修 bug 任务 → 插件自动创建原生 goal → 模型修改文件并调用 `update_goal(complete)` → 闸门实际运行验收命令。0.2.1 的两次真实复验分别覆盖了：① 连续失败自动暂停 → 人工恢复 → 故意失败的验收被拒绝 → 模型继续修 → 第三次验收 exit 0、815 ms 通过；② 从新建会话开始的一键待命到验收通过，exit 0、754 ms、0 次失败（见 [CHANGELOG](CHANGELOG.md)）。
 
 界面开关是输入区底部工具栏（`conversation.input.left`，与 `完全权限`、`+` 同排）里的紧凑分段控件：左边 **∞ 主按钮**负责一键待命/取消、点击状态文字打开面板，右边 **⌄ 高级选项**直接打开表单或状态。主按钮按状态着色（灰=关、陶土橙脉冲=运行、琥珀=暂停/未验收、绿=已验收、红=阻塞）。颜色用 `light-dark()` 跟随宿主注入的 `color-scheme`，不跟操作系统主题硬拼；面板与控件左边缘对齐，不盖住左侧导航栏。
 
