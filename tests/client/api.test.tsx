@@ -5,9 +5,11 @@ import {
   clearGoal,
   fetchConfig,
   fetchState,
+  fetchWorkspace,
   forceCompleteGoal,
   pauseGoal,
   resumeGoal,
+  rollbackWorkspace,
   saveConfig,
   setPendingMode,
   subscribeState,
@@ -33,7 +35,7 @@ class FakeEventSource {
 
 const SNAPSHOT: StateSnapshot = {
   sessionId: 's1',
-  version: '0.2.1',
+  version: '0.3.0',
   record: null,
   liveGoal: null,
   pending: false,
@@ -123,6 +125,20 @@ describe('api request helpers', () => {
     await forceCompleteGoal('s1');
     expect(fetchMock.mock.calls[5]![0]).toBe(`${PREFIX}/force-complete`);
     expect(JSON.parse(fetchMock.mock.calls[5]![1].body)).toEqual({ sessionId: 's1', confirm: true });
+  });
+
+  it('fetches workspace changes and rolls back with explicit confirmation', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ ok: true, data: { workspace: { available: true, changes: [] }, snapshot: SNAPSHOT, rollback: { ok: true, changes: [] } } }));
+    const workspace = await fetchWorkspace('s 1');
+    expect(workspace.workspace.available).toBe(true);
+    expect(fetchMock.mock.calls[0]![0]).toBe(`${PREFIX}/workspace?sessionId=s%201`);
+    expect(fetchMock.mock.calls[0]![1].method).toBe('GET');
+
+    await rollbackWorkspace('s1');
+    const [url, init] = fetchMock.mock.calls[1]!;
+    expect(url).toBe(`${PREFIX}/rollback`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1', confirm: true });
   });
 
   it('reads and writes configuration', async () => {

@@ -74,6 +74,10 @@ export function apply(ctx: any): void {
       if (!policy || typeof policy.resolve !== 'function') return undefined;
       return policy.resolve({ session: agent?.session });
     },
+    resolveAgent: (sessionId: string) => {
+      const agents = getService('agents');
+      return agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
+    },
   });
 
   ctx.effect(() => () => governor.dispose(), 'astra-mode: governor');
@@ -107,8 +111,13 @@ export function apply(ctx: any): void {
     try {
       return await governor.gate(exec as any, next);
     } catch (err) {
-      logger.warn(`acceptance gate failed: ${err instanceof Error ? err.message : String(err)}`);
-      return await next();
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn(`acceptance gate failed closed: ${message}`);
+      return {
+        kind: 'deny',
+        reason: `[astra-mode] 验收闸门内部错误，已拒绝本次操作：${message}`,
+        info: { name: 'AstraGateError', code: 'ASTRA_GATE_ERROR' },
+      };
     }
   });
 

@@ -3,6 +3,8 @@ import type {
   AstraConfig,
   ConfigUpdate,
   StateSnapshot,
+  WorkspaceRollbackResult,
+  WorkspaceSummary,
 } from '../shared/types.ts';
 import { API_PREFIX } from '../shared/types.ts';
 
@@ -59,6 +61,12 @@ export const pauseGoal = (sessionId: string) => request<StateSnapshot>('POST', '
 export const resumeGoal = (sessionId: string) => request<StateSnapshot>('POST', '/resume', { sessionId });
 export const clearGoal = (sessionId: string) => request<StateSnapshot>('POST', '/clear', { sessionId });
 export const forceCompleteGoal = (sessionId: string) => request<StateSnapshot>('POST', '/force-complete', { sessionId, confirm: true });
+
+export const fetchWorkspace = (sessionId: string) =>
+  request<{ workspace: WorkspaceSummary }>('GET', `/workspace?sessionId=${encodeURIComponent(sessionId)}`);
+
+export const rollbackWorkspace = (sessionId: string) =>
+  request<{ snapshot: StateSnapshot; rollback: WorkspaceRollbackResult }>('POST', '/rollback', { sessionId, confirm: true });
 
 export const fetchConfig = () => request<{ config: AstraConfig }>('GET', '/config');
 export const saveConfig = (patch: ConfigUpdate) => request<{ config: AstraConfig }>('POST', '/config', { patch });

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, get as httpGet, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Governor } from '../../src/host/governor.ts';
 import { createBridge, type Bridge } from '../../src/host/http.ts';
 import { setup, type Harness } from '../helpers/fakes.ts';
@@ -16,9 +20,10 @@ interface Ctx {
 }
 
 const open: Ctx[] = [];
+const tempDirs: string[] = [];
 
-async function start(): Promise<Ctx> {
-  const h = setup();
+async function start(overrides?: Parameters<typeof setup>[0]): Promise<Ctx> {
+  const h = setup(overrides);
   const agents = new Map<string, unknown>([[SID, h.agent]]);
   const bridge = createBridge({ governor: h.governor, resolveAgent: id => agents.get(id) });
   const server = createServer((req, res) => { void bridge.handler(req, res); });
@@ -37,6 +42,7 @@ afterEach(async () => {
     await new Promise<void>(resolve => ctx.server.close(() => resolve()));
     ctx.h.governor.dispose();
   }
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
 async function call(ctx: Ctx, path: string, init?: RequestInit): Promise<{ status: number; body: any }> {
@@ -148,7 +154,7 @@ describe('HTTP bridge: state, validation and routing', () => {
     res = await call(ctx, '/state?sessionId=session-1');
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.2.1', record: null, liveGoal: null });
+    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.3.0', record: null, liveGoal: null });
     expect(res.body.data.config.defaultMaxWallMinutes).toBe(90);
 
     res = await post(ctx, '/arm', { sessionId: SID, objective: '  ', verifyCommand: 'npm test' });
@@ -339,6 +345,63 @@ describe('HTTP bridge: one-click pending mode', () => {
     const conflict = await post(ctx, '/pending', { sessionId: SID, enabled: true });
     expect(conflict.status).toBe(409);
     expect(conflict.body.error.code).toBe('ALREADY_MANAGED');
+  });
+});
+
+describe('HTTP bridge: workspace summary and rollback', () => {
+  it('reports unavailable snapshots, validates rollback confirmation, and rejects non-git sessions', async () => {
+    const ctx = await start();
+    let res = await call(ctx, '/workspace?sessionId=session-1');
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('NOT_MANAGED');
+
+    await post(ctx, '/arm', { sessionId: SID, objective: 'ship it', verifyCommand: 'npm test', maxWallMinutes: 0 });
+    res = await call(ctx, '/workspace?sessionId=session-1');
+    expect(res.status).toBe(200);
+    expect(res.body.data.workspace).toMatchObject({ available: false, changes: [] });
+
+    res = await post(ctx, '/rollback', { sessionId: SID });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'VALIDATION', message: 'rollback requires confirm=true' });
+
+    res = await post(ctx, '/rollback', { sessionId: SID, confirm: true });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('NO_WORKSPACE_BASELINE');
+    expect(res.body.error.code).not.toBe('ROLLBACK_FAILED');
+  });
+
+  it('summarizes and rolls back changes in a git session', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-http-git-'));
+    tempDirs.push(dir);
+    const git = (args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore', windowsHide: true });
+    git(['init', '-q']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test']);
+    writeFileSync(join(dir, 'a.txt'), 'base\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'init']);
+
+    const ctx = await start({ workdir: dir });
+    await post(ctx, '/arm', { sessionId: SID, objective: 'edit a', verifyCommand: '', maxWallMinutes: 0 });
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    writeFileSync(join(dir, 'new.txt'), 'added\n');
+
+    let res = await call(ctx, '/workspace?sessionId=session-1');
+    expect(res.status).toBe(200);
+    expect(res.body.data.workspace.changes.map((c: any) => `${c.status}:${c.path}`).sort()).toEqual([
+      'added:new.txt',
+      'modified:a.txt',
+    ]);
+
+    res = await post(ctx, '/rollback', { sessionId: SID, confirm: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data.rollback).toMatchObject({ ok: true });
+    expect(res.body.data.snapshot.liveGoal).toMatchObject({ phase: 'paused', activation: 'disarmed' });
+    expect(res.body.data.snapshot.record.pauseReason).toMatchObject({ code: 'user' });
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('base\n');
+
+    res = await call(ctx, '/workspace?sessionId=session-1');
+    expect(res.body.data.workspace.changes).toEqual([]);
   });
 });
 

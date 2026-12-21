@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { AstraConfig, PauseReason, StateSnapshot, VerifyRecord } from '../shared/types.ts';
+import type { AstraConfig, PauseReason, StateSnapshot, VerifyRecord, WorkspaceSummary } from '../shared/types.ts';
 import { VERSION } from '../shared/types.ts';
 import { detectLocale, formatDuration, hasKey, translate } from '../shared/i18n.ts';
 import {
@@ -8,9 +8,11 @@ import {
   armGoal,
   clearGoal,
   fetchState,
+  fetchWorkspace,
   forceCompleteGoal,
   pauseGoal,
   resumeGoal,
+  rollbackWorkspace,
   setPendingMode,
   subscribeState,
 } from './api.ts';
@@ -68,6 +70,8 @@ function pauseText(locale: 'zh' | 'en', reason: PauseReason | null | undefined):
     stallRounds: reason.stallRounds ?? '',
     failures: reason.failures ?? '',
     limit: reason.limit ?? '',
+    message: reason.message ?? (reason.files?.join(', ') ?? ''),
+    files: reason.files?.join(', ') ?? '',
   });
 }
 
@@ -105,6 +109,9 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
   const [form, setForm] = useState<ArmForm | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [confirmForce, setConfirmForce] = useState(false);
+  const [workspace, setWorkspace] = useState<WorkspaceSummary | null>(null);
+  const [confirmRollback, setConfirmRollback] = useState(false);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number; width: number; maxHeight: number } | null>(null);
   const [tick, setTick] = useState(() => Date.now());
 
@@ -160,6 +167,30 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
 
   const elapsed = running && snap?.record?.armedAt != null ? formatDuration(tick - snap.record.armedAt) : '';
 
+  // ── workspace change summary (relative to the last accepted snapshot) ───────
+  const workspaceKey = snap?.record
+    ? `${snap.record.goalId}:${snap.record.phase}:${snap.record.workspace?.capturedAt ?? ''}`
+    : '';
+  useEffect(() => {
+    if (!open || !snap?.record) {
+      setWorkspace(null);
+      setConfirmRollback(false);
+      return;
+    }
+    let alive = true;
+    fetchWorkspace(sessionId)
+      .then(result => {
+        if (alive) setWorkspace(result.workspace);
+      })
+      .catch(() => {
+        if (alive) setWorkspace(null);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, sessionId, workspaceKey]);
+
   // ── popover positioning + outside-click / Escape ────────────────────────────
   const updatePos = useCallback(() => {
     const el = buttonRef.current;
@@ -179,11 +210,13 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
   const openPanel = () => {
     if (open) {
       setOpen(false);
+      setConfirmRollback(false);
       return;
     }
     updatePos();
     setActionError(null);
     setConfirmForce(false);
+    setConfirmRollback(false);
     if (snap && !snap.record && !form) {
       setForm(formFromConfig(snap.config));
       formInitialized.current = true;
@@ -270,6 +303,23 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
     }
   };
   const onForce = () => perform('force', () => forceCompleteGoal(sessionId));
+
+  const onRollback = async () => {
+    if (busy || workspaceBusy) return;
+    setWorkspaceBusy(true);
+    setActionError(null);
+    try {
+      const result = await rollbackWorkspace(sessionId);
+      setSnap(result.snapshot);
+      setConfirmRollback(false);
+      const next = await fetchWorkspace(sessionId).catch(() => null);
+      setWorkspace(next?.workspace ?? null);
+    } catch (err) {
+      setActionError(errorInfo(locale, err));
+    } finally {
+      setWorkspaceBusy(false);
+    }
+  };
 
   const onPillClick = async () => {
     if (!snap) {
@@ -449,6 +499,40 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
             {rec.lastVerify ? renderVerifyCard(rec.lastVerify) : <div className="astra-note">{t('label.noVerify')}</div>}
             {rec.verifyFailures > 0 ? <p className="astra-hint">{t('label.failCount', { n: rec.verifyFailures })}</p> : null}
             {rec.maxVerifyFailures > 0 && rec.consecutiveVerifyFailures > 0 ? <p className="astra-hint">{t('label.verifyStreak', { n: rec.consecutiveVerifyFailures, max: rec.maxVerifyFailures })}</p> : null}
+          </div>
+        ) : null}
+
+        {workspace?.available ? (
+          <div className="astra-kv">
+            <div className="astra-k">{t('label.workspace')}</div>
+            {workspace.changes.length === 0 ? (
+              <div className="astra-note">{t('workspace.clean')}</div>
+            ) : (
+              <>
+                <div className="astra-note">{t('workspace.changed', { n: workspace.changes.length })}</div>
+                <pre className="astra-tail">
+                  {workspace.changes.slice(0, 8).map(c => `${c.status === 'added' ? 'A' : c.status === 'deleted' ? 'D' : 'M'} ${c.path}`).join('\n')}
+                  {workspace.changes.length > 8 ? '\n…' : ''}
+                </pre>
+                {confirmRollback ? (
+                  <div className="astra-confirm">
+                    <div>{t('confirm.rollback')}</div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button type="button" className="astra-btn astra-danger" disabled={workspaceBusy || busy !== null} onClick={() => void onRollback()}>
+                        {workspaceBusy ? <span className="astra-spinner" aria-hidden="true" /> : null}
+                        {t('btn.confirmRollback')}
+                      </button>
+                      <button type="button" className="astra-btn astra-ghost" onClick={() => setConfirmRollback(false)}>{t('btn.cancel')}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" className="astra-btn astra-ghost" disabled={workspaceBusy || busy !== null} onClick={() => setConfirmRollback(true)}>
+                    {workspaceBusy ? <span className="astra-spinner" aria-hidden="true" /> : null}
+                    {t('btn.rollback')}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         ) : null}
 

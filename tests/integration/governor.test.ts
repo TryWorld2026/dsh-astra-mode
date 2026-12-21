@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Governor, type ShellLike } from '../../src/host/governor.ts';
@@ -49,11 +50,13 @@ describe('arm / clear lifecycle', () => {
     expect(snap.sessionId).toBe(SID);
     expect(snap.liveGoal).toMatchObject({ id: 'goal-1', phase: 'active', activation: 'armed', roundsStarted: 0 });
     expect(snap.record).toMatchObject({
-      schema: 2,
+      schema: 4,
       sessionId: SID,
       goalId: 'goal-1',
       objective: 'make the test suite pass',
       verify: { command: 'npm test', timeoutMs: 600_000 },
+      baseline: { capturedAt: h.clock.t, workdir: expect.any(String), gitHead: null, files: expect.any(Object) },
+      workspace: { available: false, capturedAt: h.clock.t, reason: 'not-a-git-repository' },
       maxWallMinutes: 0,
       maxStallRounds: 0,
       maxGoalRounds: 64,
@@ -1156,5 +1159,519 @@ describe('consecutive acceptance-failure brake', () => {
     expect(h.governor.snapshot(h.agent).record).toMatchObject({
       phase: 'running', verifyFailures: 1, consecutiveVerifyFailures: 1,
     });
+  });
+});
+
+describe('model-reported blocked governance', () => {
+  function blockCall(h: Harness, extra: Record<string, unknown> = {}) {
+    return {
+      callId: 'block-1',
+      name: 'update_goal',
+      agent: h.agent,
+      arguments: { goal_id: 'goal-1', revision: 1, action: 'blocked', blocked_reason: '缺少生产环境 API key', ...extra },
+    };
+  }
+
+  it('converts blocked into a human-confirmed pause instead of ending the goal', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    const box = allowNext();
+    const result: any = await h.governor.gate(blockCall(h), box.next as never);
+    expect(box.called).toBe(0);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraBlockedPaused', code: 'ASTRA_BLOCKED_PAUSED' });
+    expect(result.reason).toContain('缺少生产环境 API key');
+    expect(h.goals.calls).toEqual(['create', 'pause']);
+    expect(h.goals.calls).not.toContain('block');
+    const snap = h.governor.snapshot(h.agent);
+    expect(snap.liveGoal?.phase).toBe('paused');
+    expect(snap.record?.phase).toBe('paused');
+    expect(snap.record?.pauseReason).toMatchObject({ code: 'model-blocked', message: '缺少生产环境 API key' });
+    expect(snap.record?.verifiedBy).toBeNull();
+
+    const resumed = await h.governor.resume(h.agent);
+    expect(resumed.record).toMatchObject({ phase: 'running', pauseReason: null });
+    expect(resumed.liveGoal).toMatchObject({ phase: 'active', activation: 'armed' });
+  });
+
+  it('keeps the goal active and denies when the automatic pause fails', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    h.goals.failNext('pause', 'native pause refused');
+    const box = allowNext();
+    const result: any = await h.governor.gate(blockCall(h), box.next as never);
+    expect(box.called).toBe(0);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraBlockPauseFailed', code: 'ASTRA_BLOCK_PAUSE_FAILED' });
+    expect(result.reason).toContain('native pause refused');
+    const snap = h.governor.snapshot(h.agent);
+    expect(snap.liveGoal?.phase).toBe('active');
+    expect(snap.record).toMatchObject({ phase: 'running', pauseReason: null });
+  });
+
+  it('passes malformed or unmanaged blocked calls through to the native tool', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    const emptyReason = allowNext();
+    expect(await h.governor.gate(blockCall(h, { blocked_reason: '' }), emptyReason.next as never)).toEqual({ kind: 'allow' });
+    expect(emptyReason.called).toBe(1);
+
+    const otherGoal = allowNext();
+    expect(await h.governor.gate(blockCall(h, { goal_id: 'other-goal' }), otherGoal.next as never)).toEqual({ kind: 'allow' });
+    expect(otherGoal.called).toBe(1);
+    expect(h.goals.calls).toEqual(['create']);
+  });
+});
+
+describe('verification baseline freeze', () => {
+  function project(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-baseline-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node tests/a.test.js' } }));
+    writeFileSync(join(dir, 'tests', 'a.test.js'), 'assert(1 === 1);\n');
+    writeFileSync(join(dir, 'src', 'a.js'), 'module.exports = 1;\n');
+    return dir;
+  }
+
+  it('allows source edits but pauses when protected tests or config are weakened', async () => {
+    const dir = project();
+    const h = setup({ workdir: dir });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+
+    // Normal source edits are expected and do not trip the protected baseline.
+    writeFileSync(join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+    h.shell.replies.push({ exitCode: 0 });
+    expect((await runGate(h)).result).toEqual({ kind: 'allow' });
+    expect(h.governor.snapshot(h.agent).record?.verifyFailures).toBe(0);
+
+    writeFileSync(join(dir, 'tests', 'a.test.js'), '// weakened test\n');
+    const box = allowNext();
+    const result: any = await h.governor.gate(gateCall(h), box.next as never);
+    expect(box.called).toBe(0);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraBaselineChanged', code: 'ASTRA_BASELINE_CHANGED' });
+    expect(result.reason).toContain('modified: tests/a.test.js');
+    expect(h.shell.calls).toHaveLength(1);
+    const paused = h.governor.snapshot(h.agent);
+    expect(h.goals.goal?.phase).toBe('paused');
+    expect(paused.record).toMatchObject({
+      phase: 'paused',
+      pauseReason: { code: 'baseline-changed', files: ['modified: tests/a.test.js'] },
+    });
+
+    // Resuming is the human approval point and re-freezes the changed baseline.
+    const resumed = await h.governor.resume(h.agent);
+    expect(resumed.record?.phase).toBe('running');
+    expect(resumed.record?.pauseReason).toBeNull();
+    h.shell.replies.push({ exitCode: 0 });
+    expect((await runGate(h)).result).toEqual({ kind: 'allow' });
+
+    // package.json (npm script source) is protected too.
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'true' } }));
+    const pkgDrift = await runGate(h);
+    expect(pkgDrift.nextCalled).toBe(0);
+    expect(pkgDrift.result).toMatchObject({ kind: 'deny', info: { code: 'ASTRA_BASELINE_CHANGED' } });
+    expect(pkgDrift.result.reason).toContain('modified: package.json');
+  });
+
+  it('rejects completion and pauses when the frozen baseline is missing (legacy record)', async () => {
+    const clock = new FakeClock();
+    const goals = new FakeGoals(clock.now);
+    const agent = makeAgent();
+    goals.create(agent, { objective: 'legacy', maxGoalRounds: 64 });
+    const store = new MemoryStore();
+    store.writeRecord({
+      schema: 4,
+      sessionId: SID,
+      goalId: 'goal-1',
+      objective: 'legacy',
+      verify: { command: 'npm test', timeoutMs: 600_000 },
+      baseline: null,
+      workspace: null,
+      maxWallMinutes: 0,
+      maxStallRounds: 0,
+      maxGoalRounds: 64,
+      maxVerifyFailures: 3,
+      phase: 'running',
+      armedAt: clock.t,
+      createdAt: clock.t,
+      updatedAt: clock.t,
+      pauseReason: null,
+      progress: { round: 0, hadProgressThisRound: false, stallRounds: 0 },
+      lastVerify: null,
+      verifyFailures: 0,
+      consecutiveVerifyFailures: 0,
+      verifiedBy: null,
+    });
+    const shell = new FakeShell();
+    const governor = new Governor({
+      goals, store, shell: () => shell, workdir: () => 'C:/repo', now: clock.now, logger: { warn: () => {} },
+    });
+    cleanups.push(() => governor.dispose());
+    const box = allowNext();
+    const result: any = await governor.gate({
+      name: 'update_goal', agent, arguments: { goal_id: 'goal-1', action: 'complete' },
+    }, box.next as never);
+    expect(box.called).toBe(0);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraBaselineMissing', code: 'ASTRA_BASELINE_MISSING' });
+    expect(result.reason).toContain('缺少冻结的验收基线');
+    expect(shell.calls).toHaveLength(0);
+    expect(governor.snapshot(agent).record?.pauseReason).toMatchObject({ code: 'baseline-missing' });
+  });
+
+  it('keeps denying when the baseline pause itself fails', async () => {
+    const dir = project();
+    const h = setup({ workdir: dir });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    writeFileSync(join(dir, 'tests', 'a.test.js'), '// weakened test\n');
+    h.goals.failNext('pause', 'pause unavailable');
+    const outcome = await runGate(h);
+    expect(outcome.nextCalled).toBe(0);
+    expect(outcome.result).toMatchObject({ kind: 'deny', info: { code: 'ASTRA_BASELINE_CHANGED' } });
+    expect(outcome.result.reason).toContain('自动暂停失败');
+    expect(h.governor.snapshot(h.agent).liveGoal?.phase).toBe('active');
+    expect(h.shell.calls).toHaveLength(0);
+  });
+
+  it('keeps the verify command frozen at arm time even if global defaults change', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    h.governor.setConfig({ defaultVerifyCommand: 'echo weakened' });
+    h.shell.replies.push({ exitCode: 0 });
+    expect((await runGate(h)).result).toEqual({ kind: 'allow' });
+    expect(h.shell.calls[0]?.command).toBe('npm test');
+    expect(h.governor.snapshot(h.agent).record?.verify?.command).toBe('npm test');
+  });
+});
+
+describe('workspace isolation and rollback', () => {
+  function gitRepo(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-gov-git-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    writeFileSync(join(dir, 'a.txt'), 'base\n');
+    execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    return dir;
+  }
+
+  it('snapshots at arm, summarizes edits, pauses the goal and rolls back on request', async () => {
+    const dir = gitRepo();
+    const h = setup({ workdir: dir });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { verifyCommand: '' });
+    expect(h.governor.snapshot(h.agent).record?.workspace?.available).toBe(true);
+    expect(h.governor.workspaceSummary(h.agent)).toMatchObject({ available: true, changes: [] });
+
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    writeFileSync(join(dir, 'new.txt'), 'added\n');
+    expect(h.governor.workspaceSummary(h.agent).changes.map(c => `${c.status}:${c.path}`).sort()).toEqual([
+      'added:new.txt',
+      'modified:a.txt',
+    ]);
+
+    const result = await h.governor.rollbackWorkspace(h.agent);
+    expect(result.rollback).toMatchObject({ ok: true });
+    expect(result.rollback.changes).toHaveLength(2);
+    expect(result.snapshot.liveGoal).toMatchObject({ phase: 'paused', activation: 'disarmed' });
+    expect(result.snapshot.record).toMatchObject({ phase: 'paused', pauseReason: { code: 'user' } });
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('base\n');
+    expect(existsSync(join(dir, 'new.txt'))).toBe(false);
+    expect(h.governor.workspaceSummary(h.agent)).toMatchObject({ available: true, changes: [] });
+  });
+
+  it('refreshes the workspace snapshot when the user resumes', async () => {
+    const dir = gitRepo();
+    const h = setup({ workdir: dir });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { verifyCommand: '' });
+    writeFileSync(join(dir, 'a.txt'), 'accepted change\n');
+    await h.governor.pause(h.agent);
+    await h.governor.resume(h.agent);
+    expect(h.governor.workspaceSummary(h.agent).changes).toEqual([]);
+
+    writeFileSync(join(dir, 'a.txt'), 'later change\n');
+    expect(h.governor.workspaceSummary(h.agent).changes).toEqual([{ status: 'modified', path: 'a.txt' }]);
+    const result = await h.governor.rollbackWorkspace(h.agent);
+    expect(result.rollback.ok).toBe(true);
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('accepted change\n');
+  });
+
+  it('refuses rollback without touching the goal when there is no git baseline', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    await expect(h.governor.rollbackWorkspace(h.agent)).rejects.toMatchObject({
+      code: 'NO_WORKSPACE_BASELINE',
+      status: 409,
+    });
+    expect(h.goals.goal?.phase).toBe('active');
+  });
+});
+
+describe('fail-closed shutdown and crash windows', () => {
+  it('pauses active managed goals when the plugin shuts down', async () => {
+    const h = setup();
+    await arm(h);
+    h.governor.dispose();
+    expect(h.goals.goal?.phase).toBe('paused');
+    expect(h.goals.calls).toEqual(['create', 'pause']);
+    expect(h.store.readRecord(SID)).toMatchObject({
+      phase: 'paused',
+      pauseReason: { code: 'host' },
+      verifiedBy: null,
+    });
+    const box = allowNext();
+    const result: any = await h.governor.gate(gateCall(h), box.next as never);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraGateUnavailable', code: 'ASTRA_GATE_UNAVAILABLE' });
+    expect(box.called).toBe(0);
+  });
+
+  it('pauses disk-listed active goals on shutdown even if this process never saw the agent', async () => {
+    const clock = new FakeClock();
+    const agent = makeAgent();
+    const goals = new FakeGoals(clock.now);
+    goals.create(agent, { objective: 'disk-only', maxGoalRounds: 64 });
+    const store = new MemoryStore();
+    store.writeRecord({
+      schema: 4,
+      sessionId: SID,
+      goalId: 'goal-1',
+      objective: 'disk-only',
+      verify: { command: 'npm test', timeoutMs: 600_000 },
+      baseline: { capturedAt: clock.t, workdir: 'C:/repo', gitHead: null, files: {} },
+      workspace: null,
+      maxWallMinutes: 0,
+      maxStallRounds: 0,
+      maxGoalRounds: 64,
+      maxVerifyFailures: 3,
+      phase: 'running',
+      armedAt: clock.t,
+      createdAt: clock.t,
+      updatedAt: clock.t,
+      pauseReason: null,
+      progress: { round: 0, hadProgressThisRound: false, stallRounds: 0 },
+      lastVerify: null,
+      verifyFailures: 0,
+      consecutiveVerifyFailures: 0,
+      verifiedBy: null,
+    });
+    const governor = new Governor({
+      goals,
+      store,
+      shell: () => new FakeShell(),
+      workdir: () => 'C:/repo',
+      resolveAgent: id => (id === SID ? agent : undefined),
+      now: clock.now,
+      logger: { warn: () => {} },
+    });
+    governor.dispose();
+    expect(goals.goal?.phase).toBe('paused');
+    expect(store.readRecord(SID)).toMatchObject({ phase: 'paused', pauseReason: { code: 'host' } });
+  });
+
+  it('does not trust a persisted gate approval after a host crash/restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-crash-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const clock = new FakeClock();
+    const agent = makeAgent();
+    const goals = new FakeGoals(clock.now);
+    const shell = new FakeShell();
+    const gov1 = new Governor({
+      goals, store: new FileStore(dir), shell: () => shell, workdir: () => 'C:/repo', now: clock.now, logger: { warn: () => {} },
+    });
+    cleanups.push(() => gov1.dispose());
+    await gov1.arm(agent, { sessionId: SID, objective: 'survive crash', verifyCommand: 'npm test', maxWallMinutes: 0, maxStallRounds: 0 });
+    shell.replies.push({ exitCode: 0 });
+    const box = allowNext();
+    const allowed: any = await gov1.gate({
+      name: 'update_goal', agent, arguments: { goal_id: 'goal-1', revision: 1, action: 'complete' },
+    }, box.next as never);
+    expect(allowed).toEqual({ kind: 'allow' });
+    expect(new FileStore(dir).readRecord(SID)?.verifiedBy).toBe('gate');
+
+    // Simulate a crash: no dispose() on gov1; new host process reuses the same goal and record.
+    const gov2 = new Governor({
+      goals, store: new FileStore(dir), shell: () => new FakeShell(), workdir: () => 'C:/repo', now: clock.now, logger: { warn: () => {} },
+    });
+    cleanups.push(() => gov2.dispose());
+    expect(gov2.snapshot(agent).record?.verifiedBy).toBeNull();
+    goals.complete(agent, { id: 'goal-1', revision: 1 });
+    gov2.handleGoalChanged({ agent, change: { operation: 'complete' } });
+    expect(gov2.snapshot(agent).record).toMatchObject({
+      phase: 'complete-unverified',
+      verifiedBy: null,
+    });
+  });
+});
+
+describe('lost managed records fail closed by ownership marker', () => {
+  type GateDenial = { kind?: string; reason?: string; info?: { name?: string; code?: string } };
+
+  async function armThenLoseRecord() {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-lost-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const clock = new FakeClock();
+    const agent = makeAgent();
+    const goals = new FakeGoals(clock.now);
+    const shell = new FakeShell();
+    const gov1 = new Governor({
+      goals, store: new FileStore(dir), shell: () => shell, workdir: () => 'C:/repo', now: clock.now, logger: { warn: () => {} },
+    });
+    await gov1.arm(agent, { sessionId: SID, objective: 'survive a lost record', verifyCommand: 'npm test', maxWallMinutes: 0, maxStallRounds: 0 });
+    // Simulate record loss on disk while the ownership marker survives: both copies are corrupt.
+    writeFileSync(join(dir, 'records', 'session-1.json'), '{broken', 'utf8');
+    writeFileSync(join(dir, 'records', 'session-1.json.bak'), '{broken', 'utf8');
+    const warns: string[] = [];
+    const store2 = new FileStore(dir, () => 4242);
+    const gov2 = new Governor({
+      goals,
+      store: store2,
+      shell: () => shell,
+      workdir: () => 'C:/repo',
+      resolveAgent: id => (id === SID ? agent : undefined),
+      now: clock.now,
+      logger: { warn: m => warns.push(m) },
+    });
+    cleanups.push(() => gov2.dispose());
+    return { dir, agent, goals, shell, store2, gov2, warns };
+  }
+
+  it('denies completion and pauses the native goal when both record copies are corrupt', async () => {
+    const ctx = await armThenLoseRecord();
+    const box = allowNext();
+    const result = (await ctx.gov2.gate({
+      name: 'update_goal', agent: ctx.agent, arguments: { goal_id: 'goal-1', revision: 1, action: 'complete' },
+    }, box.next as never)) as GateDenial;
+    expect(box.called).toBe(0);
+    expect(result.kind).toBe('deny');
+    expect(result.info).toEqual({ name: 'AstraRecordMissing', code: 'ASTRA_RECORD_MISSING' });
+    expect(result.reason).toContain('托管记录已丢失');
+    expect(result.reason).toContain('目标已被暂停');
+    expect(ctx.goals.goal).toMatchObject({ id: 'goal-1', phase: 'paused', activation: 'disarmed' });
+    expect(ctx.goals.calls).toEqual(['create', 'pause']);
+    expect(ctx.shell.calls).toHaveLength(0);
+    expect(ctx.store2.readRecord(SID)).toBeNull();
+    expect(ctx.store2.readGoalMarker(SID)).toEqual({ goalId: 'goal-1' });
+  });
+
+  it('denies a blocked request on a lost record and still pauses the native goal', async () => {
+    const ctx = await armThenLoseRecord();
+    const box = allowNext();
+    const result = (await ctx.gov2.gate({
+      name: 'update_goal', agent: ctx.agent, arguments: { goal_id: 'goal-1', revision: 1, action: 'blocked', blocked_reason: '缺少生产环境 key' },
+    }, box.next as never)) as GateDenial;
+    expect(box.called).toBe(0);
+    expect(result.info?.code).toBe('ASTRA_RECORD_MISSING');
+    expect(ctx.goals.goal?.phase).toBe('paused');
+    expect(ctx.store2.readRecord(SID)).toBeNull();
+  });
+
+  it('still denies when the record-missing pause itself fails', async () => {
+    const ctx = await armThenLoseRecord();
+    ctx.goals.failNext('pause', 'pause offline');
+    const box = allowNext();
+    const result = (await ctx.gov2.gate({
+      name: 'update_goal', agent: ctx.agent, arguments: { goal_id: 'goal-1', revision: 1, action: 'complete' },
+    }, box.next as never)) as GateDenial;
+    expect(box.called).toBe(0);
+    expect(result.info?.code).toBe('ASTRA_RECORD_MISSING');
+    expect(result.reason).toContain('尝试自动暂停目标失败');
+    expect(ctx.goals.goal?.phase).toBe('active');
+    expect(ctx.warns.some(m => m.includes('record-missing pause failed'))).toBe(true);
+  });
+
+  it('leaves native goals without a matching ownership marker untouched', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-native-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const clock = new FakeClock();
+    const agent = makeAgent();
+    const goals = new FakeGoals(clock.now);
+    goals.create(agent, { objective: 'plain native goal', maxGoalRounds: 10 });
+    writeFileSync(join(dir, 'managed-goals.json'), JSON.stringify({ [SID]: { goalId: 'goal-other' } }), 'utf8');
+    const governor = new Governor({
+      goals, store: new FileStore(dir), shell: () => new FakeShell(), workdir: () => 'C:/repo', now: clock.now, logger: { warn: () => {} },
+    });
+    cleanups.push(() => governor.dispose());
+    for (const action of ['complete', 'blocked']) {
+      const box = allowNext();
+      await governor.gate({
+        name: 'update_goal',
+        agent,
+        arguments: { goal_id: 'goal-1', revision: 1, action, ...(action === 'blocked' ? { blocked_reason: 'stuck' } : {}) },
+      }, box.next as never);
+      expect(box.called).toBe(1);
+    }
+    expect(goals.goal?.phase).toBe('active');
+    expect(goals.calls).toEqual(['create']);
+  });
+
+  it('pauses an orphaned native goal on shutdown when only the ownership marker survived', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-orphan-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const clock = new FakeClock();
+    const agent = makeAgent();
+    const goals = new FakeGoals(clock.now);
+    goals.create(agent, { objective: 'orphan', maxGoalRounds: 64 });
+    writeFileSync(join(dir, 'managed-goals.json'), JSON.stringify({ [SID]: { goalId: 'goal-1' } }), 'utf8');
+    const warns: string[] = [];
+    const governor = new Governor({
+      goals,
+      store: new FileStore(dir),
+      shell: () => new FakeShell(),
+      workdir: () => 'C:/repo',
+      resolveAgent: id => (id === SID ? agent : undefined),
+      now: clock.now,
+      logger: { warn: m => warns.push(m) },
+    });
+    governor.dispose();
+    expect(goals.goal).toMatchObject({ id: 'goal-1', phase: 'paused', activation: 'disarmed' });
+    expect(goals.calls).toEqual(['create', 'pause']);
+    expect(warns.some(m => m.includes('orphaned managed goal goal-1'))).toBe(true);
+  });
+});
+
+describe('rollback after a baseline-drift pause', () => {
+  function gitProject(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'astra-rb-drift-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    writeFileSync(join(dir, 'tests', 'a.test.js'), 'assert(true)\n');
+    writeFileSync(join(dir, 'src.js'), 'module.exports = 1\n');
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'add', '.'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', 'init'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    return dir;
+  }
+
+  it('restores the test file and records the pause as user-initiated after a baseline drift', async () => {
+    const dir = gitProject();
+    const h = setup({ workdir: dir });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    writeFileSync(join(dir, 'tests', 'a.test.js'), 'assert(true); // weakened\n');
+    const denied = await runGate(h);
+    expect(denied.nextCalled).toBe(0);
+    expect(denied.result).toMatchObject({ kind: 'deny', info: { code: 'ASTRA_BASELINE_CHANGED' } });
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({ phase: 'paused', pauseReason: { code: 'baseline-changed' } });
+
+    const rolled = await h.governor.rollbackWorkspace(h.agent);
+    expect(rolled.rollback).toMatchObject({ ok: true });
+    expect(rolled.snapshot.record).toMatchObject({ phase: 'paused', pauseReason: { code: 'user' } });
+    expect(readFileSync(join(dir, 'tests', 'a.test.js'), 'utf8').replace(/\r\n/g, '\n')).toBe('assert(true)\n');
+    expect(h.governor.workspaceSummary(h.agent)).toMatchObject({ available: true, changes: [] });
+    expect(h.goals.calls).toEqual(['create', 'pause']);
   });
 });

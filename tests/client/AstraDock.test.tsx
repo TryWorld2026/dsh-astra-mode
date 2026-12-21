@@ -4,7 +4,7 @@ import React from 'react';
 import { AstraDock } from '../../src/client/AstraDock.tsx';
 import { ClientError } from '../../src/client/api.ts';
 import { DEFAULT_CONFIG } from '../../src/shared/defaults.ts';
-import type { LiveGoalSummary, ManagedGoalRecord, StateSnapshot } from '../../src/shared/types.ts';
+import type { LiveGoalSummary, ManagedGoalRecord, StateSnapshot, WorkspaceSummary } from '../../src/shared/types.ts';
 
 vi.mock('../../src/client/api.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/client/api.ts')>();
@@ -17,6 +17,8 @@ vi.mock('../../src/client/api.ts', async importOriginal => {
     resumeGoal: vi.fn(),
     clearGoal: vi.fn(),
     forceCompleteGoal: vi.fn(),
+    fetchWorkspace: vi.fn(),
+    rollbackWorkspace: vi.fn(),
     setPendingMode: vi.fn(),
   };
 });
@@ -30,6 +32,8 @@ const pauseGoalMock = vi.mocked(api.pauseGoal);
 const resumeGoalMock = vi.mocked(api.resumeGoal);
 const clearGoalMock = vi.mocked(api.clearGoal);
 const forceCompleteGoalMock = vi.mocked(api.forceCompleteGoal);
+const fetchWorkspaceMock = vi.mocked(api.fetchWorkspace);
+const rollbackWorkspaceMock = vi.mocked(api.rollbackWorkspace);
 const setPendingModeMock = vi.mocked(api.setPendingMode);
 
 const sse: {
@@ -40,11 +44,13 @@ const sse: {
 
 function record(overrides: Partial<ManagedGoalRecord> = {}): ManagedGoalRecord {
   return {
-    schema: 2,
+    schema: 4,
     sessionId: 's1',
     goalId: 'goal-1',
     objective: '修好所有失败的测试',
     verify: { command: 'npm test', timeoutMs: 600_000 },
+    baseline: { capturedAt: Date.now(), workdir: 'C:/repo', gitHead: null, files: {} },
+    workspace: { available: false, capturedAt: Date.now(), reason: 'not-a-git-repository' },
     maxWallMinutes: 90,
     maxStallRounds: 3,
     maxGoalRounds: 64,
@@ -78,7 +84,7 @@ function live(overrides: Partial<LiveGoalSummary> = {}): LiveGoalSummary {
 }
 
 function snap(rec: ManagedGoalRecord | null, goal: LiveGoalSummary | null = null, config = DEFAULT_CONFIG, pending = false): StateSnapshot {
-  return { sessionId: 's1', version: '0.2.1', record: rec, liveGoal: goal, config, pending };
+  return { sessionId: 's1', version: '0.3.0', record: rec, liveGoal: goal, config, pending };
 }
 
 async function openDock(initial: StateSnapshot): Promise<HTMLButtonElement> {
@@ -106,6 +112,9 @@ beforeEach(() => {
     return sse.unsubscribe;
   });
   fetchStateMock.mockReset();
+  fetchWorkspaceMock.mockReset();
+  rollbackWorkspaceMock.mockReset();
+  fetchWorkspaceMock.mockResolvedValue({ workspace: { available: false, changes: [] } });
   for (const fn of [armGoalMock, pauseGoalMock, resumeGoalMock, clearGoalMock, forceCompleteGoalMock, setPendingModeMock]) fn.mockReset();
 });
 
@@ -281,6 +290,50 @@ describe('AstraDock', () => {
 
     act(() => sse.onSnapshot?.(snap(record({ phase: 'paused', pauseReason: { code: 'stall', at: Date.now(), stallRounds: 3 } }), live({ activation: 'disarmed' }))));
     expect(await within(dialog).findByText(/连续 3 轮没有修改任何文件，疑似原地打转/)).toBeTruthy();
+  });
+
+  it('shows model-blocked and baseline drift pause reasons with their details', async () => {
+    await openDock(snap(record({ phase: 'paused', pauseReason: { code: 'model-blocked', at: Date.now(), message: '缺少生产环境 API key' } }), live({ activation: 'disarmed' })));
+    let dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(/模型报告受阻，已转为暂停等待你确认：缺少生产环境 API key/)).toBeTruthy();
+
+    act(() => sse.onSnapshot?.(snap(record({
+      phase: 'paused',
+      pauseReason: {
+        code: 'baseline-changed',
+        at: Date.now(),
+        message: 'modified: tests/a.test.ts',
+        files: ['modified: tests/a.test.ts'],
+      },
+    }), live({ activation: 'disarmed' }))));
+    expect(await within(dialog).findByText(/验收基线发生变化（modified: tests\/a\.test\.ts）/)).toBeTruthy();
+  });
+
+  it('shows workspace changes and rolls back after confirmation', async () => {
+    const workspace: WorkspaceSummary = {
+      available: true,
+      changes: [{ status: 'modified', path: 'src/a.ts' }, { status: 'added', path: 'tests/new.test.ts' }],
+    };
+    fetchWorkspaceMock.mockResolvedValue({ workspace });
+    await openDock(snap(record(), live()));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(fetchWorkspaceMock).toHaveBeenCalledWith('s1'));
+    expect(await within(dialog).findByText('检测到 2 个文件改动；回滚会先暂停目标，再恢复这些文件。')).toBeTruthy();
+    expect(dialog.textContent).toContain('M src/a.ts');
+    expect(dialog.textContent).toContain('A tests/new.test.ts');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '回滚工作区…' }));
+    expect(rollbackWorkspaceMock).not.toHaveBeenCalled();
+    expect(within(dialog).getByText(/回滚会把工作区恢复到上次开始或继续时的快照/)).toBeTruthy();
+    rollbackWorkspaceMock.mockResolvedValue({
+      snapshot: snap(record({ phase: 'paused', pauseReason: { code: 'user', at: Date.now() } }), live({ activation: 'disarmed' })),
+      rollback: { ok: true, changes: workspace.changes },
+    });
+    fetchWorkspaceMock.mockResolvedValue({ workspace: { available: true, changes: [] } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认回滚并暂停目标' }));
+    await waitFor(() => expect(rollbackWorkspaceMock).toHaveBeenCalledWith('s1'));
+    await within(dialog).findByText('你手动暂停了目标。');
+    expect(await within(dialog).findByText('没有检测到未提交改动。')).toBeTruthy();
   });
 
   it('surfaces action failures and releases the busy state', async () => {

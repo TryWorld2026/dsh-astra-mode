@@ -6,10 +6,15 @@ import type {
   PauseReason,
   StateSnapshot,
   VerifyRecord,
+  WorkspaceBaseline,
+  WorkspaceRollbackResult,
+  WorkspaceSummary,
 } from '../shared/types.ts';
 import { RECORD_SCHEMA, VERSION } from '../shared/types.ts';
 import { applyConfigPatch, normalizeArm, OBJECTIVE_MAX_CHARS } from '../shared/defaults.ts';
 import { AstraError } from '../shared/errors.ts';
+import { captureBaseline, describeBaselineDrift, diffBaseline } from './baseline.ts';
+import { captureWorkspaceBaseline, computeWorkspaceSummary, rollbackWorkspace as restoreWorkspace } from './workspace.ts';
 import type { StoreLike } from './store.ts';
 
 export interface GoalViewLike {
@@ -71,6 +76,8 @@ export interface GovernorOptions {
    * default (read-only), even when the user granted the session full access.
    */
   sandboxPolicy?: (agent: unknown) => unknown;
+  /** Resolves live agents at shutdown so every active managed goal can be paused, even if not observed yet. */
+  resolveAgent?: (sessionId: string) => unknown;
   now?: () => number;
   logger?: { info?: (msg: string) => void; warn?: (msg: string) => void };
 }
@@ -82,6 +89,12 @@ interface VerifyOutcome {
   goalId: string;
   reason: string;
   record: VerifyRecord;
+}
+
+interface GateApproval {
+  goalId: string;
+  revision: number;
+  at: number;
 }
 
 const TERMINAL_PHASES = new Set(['complete-verified', 'complete-by-human', 'complete-unverified', 'blocked']);
@@ -128,6 +141,8 @@ export class Governor {
   private readonly pendingPause = new Map<string, PauseReason>();
   private readonly pending = new Set<string>();
   private readonly verifyInFlight = new Map<string, Promise<VerifyOutcome>>();
+  /** In-process approvals from a fresh acceptance pass; lost on restart so stale passes can never mark completion. */
+  private readonly gateApprovals = new Map<string, GateApproval>();
   private readonly listeners = new Set<SnapshotListener>();
   private disposed = false;
 
@@ -208,11 +223,54 @@ export class Governor {
       `Before the goal may be completed, the host runs this acceptance command in the session working directory: \`${rec.verify.command}\``,
       'When you believe the work is done, call update_goal with action "complete" (and the current revision). Completion counts only if the command exits 0.',
       'If the host reports that acceptance did not pass, it keeps the goal active and returns the tail of the command output. Fix the reported problems, then call update_goal action "complete" again. Never claim the goal is complete in prose when acceptance has not passed.',
+      'Do not modify test files, test fixtures, or test/build configuration to make acceptance pass: a frozen baseline is checked before completion, and any change pauses the goal for user approval.',
+      'If you are genuinely blocked and cannot make progress, call update_goal with action "blocked" and a concrete blocked_reason; the host converts that into a pause for user confirmation instead of ending the goal silently.',
       ...(rec.maxVerifyFailures > 0
         ? [`If acceptance fails ${rec.maxVerifyFailures} times in a row, the host pauses the goal automatically so the user can inspect it. Do not keep retrying the same unchanged failure; stop and let the user resume after a real fix.`]
         : []),
       'Do not try to switch the acceptance command off; only the user controls the plugin settings.',
     ].join('\n');
+  }
+
+  workspaceSummary(agent: unknown): WorkspaceSummary {
+    const rec = this.reconcileInternal(agent);
+    if (!rec) throw new AstraError('NOT_MANAGED', 'no managed goal in this session', 409);
+    return computeWorkspaceSummary(rec.workspace);
+  }
+
+  async rollbackWorkspace(agent: unknown): Promise<{ snapshot: StateSnapshot; rollback: WorkspaceRollbackResult }> {
+    const sid = sessionIdOf(agent);
+    if (!sid) throw new AstraError('AGENT_NOT_FOUND', 'agent has no session id', 404);
+    this.agents.set(sid, agent);
+    let rec = this.reconcileInternal(agent);
+    if (!rec) throw new AstraError('NOT_MANAGED', 'no managed goal in this session', 409);
+    if (!rec.workspace || !rec.workspace.available) {
+      throw new AstraError('NO_WORKSPACE_BASELINE', 'this goal has no git workspace snapshot to roll back to', 409);
+    }
+    const goal = this.safeGetGoal(agent);
+    if (goal && goal.id === rec.goalId && goal.phase === 'active' && goal.activation === 'armed') {
+      this.pendingPause.set(sid, { code: 'user', at: this.now() });
+      try {
+        await this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+      } catch (err) {
+        this.pendingPause.delete(sid);
+        throw new AstraError('GOAL_API_ERROR', `pause before rollback failed: ${errText(err)}`, 500);
+      }
+      rec = this.reconcileInternal(agent) ?? rec;
+    }
+    const result = restoreWorkspace(rec.workspace);
+    if (!result.ok) throw new AstraError('ROLLBACK_FAILED', result.error ?? 'rollback failed', 500);
+    const at = this.now();
+    // A rollback keeps the goal paused; when it was already paused (for example by a
+    // baseline drift that this rollback just undid), record the pause as user-initiated
+    // so the panel no longer reports the stale drift as its reason.
+    if (rec.phase === 'paused' && rec.pauseReason?.code !== 'user') {
+      rec.pauseReason = { code: 'user', at };
+    }
+    rec.updatedAt = at;
+    this.store(rec);
+    this.emit(agent);
+    return { snapshot: this.snapshot(agent), rollback: result };
   }
 
   // ───────────────────────────── lifecycle / brakes ─────────────────────────────
@@ -231,6 +289,11 @@ export class Governor {
     if (live && live.phase !== 'complete') {
       throw new AstraError('GOAL_EXISTS', `native goal ${live.id} is ${live.phase}; finish or clear it first`, 409);
     }
+
+    const baseline = norm.verify
+      ? this.captureBaselineFor(agent, norm.verify.command)
+      : null;
+    const workspace = this.captureWorkspaceFor(agent);
 
     let created: GoalViewLike | undefined;
     try {
@@ -253,6 +316,8 @@ export class Governor {
       goalId: created.id,
       objective: norm.objective,
       verify: norm.verify,
+      baseline,
+      workspace,
       maxWallMinutes: norm.maxWallMinutes,
       maxStallRounds: norm.maxStallRounds,
       maxGoalRounds: norm.maxGoalRounds,
@@ -319,6 +384,7 @@ export class Governor {
       if (/round/i.test(msg)) throw new AstraError('ROUND_LIMIT', msg, 409);
       throw new AstraError('GOAL_API_ERROR', `resume failed: ${msg}`, 500);
     }
+    this.gateApprovals.delete(rec.sessionId);
     this.reconcileInternal(agent);
     this.emit(agent);
     return this.snapshot(agent);
@@ -344,6 +410,7 @@ export class Governor {
     this.stopTimer(sid);
     this.pendingPause.delete(sid);
     this.pending.delete(sid);
+    this.gateApprovals.delete(sid);
     this.records.delete(sid);
     this.loaded.add(sid);
     try {
@@ -370,12 +437,15 @@ export class Governor {
       throw new AstraError('GOAL_NOT_ACTIVE', `goal is ${goal.phase}`, 409);
     }
     const previous = rec.verifiedBy;
+    const previousApproval = this.gateApprovals.get(sid);
     rec.verifiedBy = 'human';
+    this.gateApprovals.delete(sid);
     this.store(rec);
     try {
       await this.goals().complete(agent, { id: goal.id, revision: goal.revision });
     } catch (err) {
       rec.verifiedBy = previous;
+      if (previousApproval) this.gateApprovals.set(sid, previousApproval);
       this.store(rec);
       throw new AstraError('GOAL_API_ERROR', `complete failed: ${errText(err)}`, 500);
     }
@@ -440,6 +510,7 @@ export class Governor {
         // The previous goal completed; drop only the plugin record so a fresh goal can be created.
         this.stopTimer(sid);
         this.pendingPause.delete(sid);
+        this.gateApprovals.delete(sid);
         this.records.delete(sid);
         this.loaded.add(sid);
         try {
@@ -509,6 +580,8 @@ export class Governor {
       // itself can still fail (stale revision, concurrent pause, ...). Never leave a
       // pre-approval behind that would later turn a human/native completion into
       // "verified by gate".
+      const sid = sessionIdOf(agent);
+      if (sid) this.gateApprovals.delete(sid);
       const rec = this.reconcileInternal(agent);
       if (rec && rec.phase === 'running' && rec.verifiedBy === 'gate') {
         rec.verifiedBy = null;
@@ -527,21 +600,44 @@ export class Governor {
   }
 
   /**
-   * `tools/pre-execute` waterfall. Runs the acceptance command before a model-issued
-   * update_goal(action="complete") is allowed through; denies with the output tail on failure.
+   * `tools/pre-execute` waterfall.
+   * - `complete`: verifies the frozen acceptance baseline, then runs the acceptance
+   *   command; denies with the output tail on failure.
+   * - `blocked`: converts a model's block request into a human-confirmed pause instead
+   *   of letting it silently end the goal.
    */
   async gate(exec: ToolExecLike, next: () => unknown): Promise<unknown> {
     const callNext = async () => await next();
     if (exec?.name !== 'update_goal') return callNext();
     const args = (exec.arguments ?? {}) as Record<string, unknown>;
-    if (args.action !== 'complete') return callNext();
+    const action = args.action;
+    if (action !== 'blocked' && action !== 'complete') return callNext();
+    if (action === 'complete' && this.disposed) {
+      return {
+        kind: 'deny',
+        reason: '[astra-mode] 插件正在卸载，验收闸门不再放行目标完成。请等待插件重新加载后再继续。',
+        info: { name: 'AstraGateUnavailable', code: 'ASTRA_GATE_UNAVAILABLE' },
+      } satisfies PreToolDecision;
+    }
     const agent = exec.agent;
     const sid = sessionIdOf(agent);
-    if (!agent || !sid) return callNext();
+    if (!agent || !sid) return action === 'blocked' ? this.gateBlocked(exec, args, next) : callNext();
 
     this.reconcileInternal(agent);
     const rec = this.records.get(sid);
-    if (!rec || rec.goalId !== args.goal_id) return callNext();
+    if (action === 'blocked') {
+      if (!rec) {
+        const missing = await this.denyMissingRecord(agent, sid);
+        if (missing) return missing;
+      }
+      return this.gateBlocked(exec, args, next);
+    }
+    if (!rec) {
+      const missing = await this.denyMissingRecord(agent, sid);
+      if (missing) return missing;
+      return callNext();
+    }
+    if (rec.goalId !== args.goal_id) return callNext();
     const goal = this.safeGetGoal(agent);
     if (!goal || goal.id !== rec.goalId) return callNext();
     if (!rec.verify) return callNext();
@@ -560,6 +656,9 @@ export class Governor {
       } satisfies PreToolDecision;
     }
 
+    const before = this.baselineDrift(agent, rec);
+    if (before) return this.pauseForBaseline(agent, rec, goal, before);
+
     let inflight = this.verifyInFlight.get(sid);
     if (!inflight) {
       const run = this.runVerify(agent, rec, exec.signal);
@@ -569,6 +668,14 @@ export class Governor {
       this.verifyInFlight.set(sid, inflight);
     }
     const outcome = await inflight;
+
+    if (this.disposed) {
+      return {
+        kind: 'deny',
+        reason: '[astra-mode] 插件在验收期间卸载，本次完成请求已取消。',
+        info: { name: 'AstraGateUnavailable', code: 'ASTRA_GATE_UNAVAILABLE' },
+      } satisfies PreToolDecision;
+    }
 
     if (outcome.pass) {
       const fresh = this.records.get(sid);
@@ -581,6 +688,15 @@ export class Governor {
           info: { name: 'AstraGoalNotActive', code: 'ASTRA_GOAL_NOT_ACTIVE' },
         } satisfies PreToolDecision;
       }
+      const after = this.baselineDrift(agent, fresh);
+      if (after) return this.pauseForBaseline(agent, fresh, freshGoal, after);
+      // Bind the pass to the exact goal revision it verified. A later completion
+      // is only marked gate-verified if this decision is still in process memory.
+      this.gateApprovals.set(sid, { goalId: freshGoal.id, revision: freshGoal.revision, at: this.now() });
+      fresh.verifiedBy = 'gate';
+      fresh.updatedAt = this.now();
+      this.store(fresh);
+      this.emit(agent);
       return callNext();
     }
     return {
@@ -588,6 +704,171 @@ export class Governor {
       reason: outcome.reason,
       info: { name: 'AstraVerifyError', code: 'ASTRA_VERIFY_FAILED' },
     } satisfies PreToolDecision;
+  }
+
+  /**
+   * Fail closed when the ownership marker for a session survives but its managed record
+   * is gone (deleted, truncated, unreadable). The gate no longer knows the frozen
+   * acceptance baseline, so the native goal is paused and the call is denied instead of
+   * being forwarded to the native tool. Returns null for unmanaged sessions/goals.
+   */
+  private async denyMissingRecord(agent: unknown, sid: string): Promise<PreToolDecision | null> {
+    let marker: { goalId: string } | null = null;
+    try {
+      marker = this.opts.store.readGoalMarker(sid);
+    } catch (err) {
+      this.warn(`read goal marker failed: ${errText(err)}`);
+      return null;
+    }
+    if (!marker) return null;
+    const goal = this.safeGetGoal(agent);
+    if (!goal || goal.id !== marker.goalId) return null;
+    const wasArmed = goal.phase === 'active' && goal.activation === 'armed';
+    let paused = false;
+    if (wasArmed) {
+      try {
+        await this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+        paused = true;
+      } catch (err) {
+        this.warn(`record-missing pause failed: ${errText(err)}`);
+      }
+    }
+    const state = paused
+      ? '目标已被暂停，不会自动续跑。'
+      : wasArmed
+        ? '尝试自动暂停目标失败，请用户手动暂停或清除该目标。'
+        : '目标当前未处于运行状态，不会自动续跑。';
+    return {
+      kind: 'deny',
+      reason: `[astra-mode] 托管记录已丢失（记录文件缺失或损坏），验收闸门无法确认验收基线，本次调用已拒绝。${state}请用户检查记录文件后再决定继续、强制完成或清除目标。`,
+      info: { name: 'AstraRecordMissing', code: 'ASTRA_RECORD_MISSING' },
+    } satisfies PreToolDecision;
+  }
+
+  private async gateBlocked(exec: ToolExecLike, args: Record<string, unknown>, next: () => unknown): Promise<unknown> {
+    const agent = exec.agent;
+    const sid = sessionIdOf(agent);
+    if (!agent || !sid) return await next();
+    const reason = typeof args.blocked_reason === 'string' ? args.blocked_reason.trim() : '';
+    if (reason === '') return await next();
+    this.reconcileInternal(agent);
+    const rec = this.records.get(sid);
+    if (!rec || rec.goalId !== args.goal_id) return await next();
+    const goal = this.safeGetGoal(agent);
+    if (!goal || goal.id !== rec.goalId || goal.phase !== 'active' || goal.activation !== 'armed') {
+      return await next();
+    }
+
+    this.pendingPause.set(sid, {
+      code: 'model-blocked',
+      message: reason.length > 2_000 ? `${reason.slice(0, 1_999)}…` : reason,
+      at: this.now(),
+    });
+    try {
+      await this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+    } catch (err) {
+      this.pendingPause.delete(sid);
+      this.warn(`model-blocked pause failed: ${errText(err)}`);
+      this.reconcileInternal(agent);
+      this.emit(agent);
+      return {
+        kind: 'deny',
+        reason: `[astra-mode] 模型报告受阻：${reason}\n但自动暂停失败（${errText(err)}），目标仍在运行。请直接把阻塞原因告诉用户并等待处理，不要反复调用 blocked。`,
+        info: { name: 'AstraBlockPauseFailed', code: 'ASTRA_BLOCK_PAUSE_FAILED' },
+      } satisfies PreToolDecision;
+    }
+    this.reconcileInternal(agent);
+    this.emit(agent);
+    return {
+      kind: 'deny',
+      reason: `[astra-mode] 已把“受阻”转为暂停并交由用户确认：${reason}\n目标已暂停，不会自动续跑。请向用户说明具体阻塞条件和已经尝试过的办法，等待用户决定继续、强制完成或清除目标。`,
+      info: { name: 'AstraBlockedPaused', code: 'ASTRA_BLOCKED_PAUSED' },
+    } satisfies PreToolDecision;
+  }
+
+  private workdirOf(agent: unknown): string {
+    const workdir = this.opts.workdir(agent);
+    if (typeof workdir !== 'string' || workdir.trim() === '') {
+      throw new Error('session working directory is unavailable');
+    }
+    return workdir;
+  }
+
+  private captureBaselineFor(agent: unknown, command: string) {
+    try {
+      return captureBaseline(this.workdirOf(agent), command, this.now());
+    } catch (err) {
+      throw new AstraError('WORKDIR_ERROR', `cannot capture verification baseline: ${errText(err)}`, 500);
+    }
+  }
+
+  private captureWorkspaceFor(agent: unknown): WorkspaceBaseline {
+    try {
+      return captureWorkspaceBaseline(this.workdirOf(agent), this.now());
+    } catch (err) {
+      this.warn(`capture workspace snapshot failed: ${errText(err)}`);
+      return { available: false, capturedAt: this.now(), reason: 'workdir-unavailable' };
+    }
+  }
+
+  private baselineDrift(agent: unknown, rec: ManagedGoalRecord): { kind: 'missing' } | { kind: 'changed'; items: string[] } | null {
+    if (!rec.verify) return null;
+    if (!rec.baseline) return { kind: 'missing' };
+    let workdir: string;
+    try {
+      workdir = this.workdirOf(agent);
+    } catch (err) {
+      this.warn(`resolve workdir for baseline check failed: ${errText(err)}`);
+      return { kind: 'missing' };
+    }
+    try {
+      const drift = diffBaseline(rec.baseline, workdir, rec.verify.command, this.now());
+      if (!drift.drift) return null;
+      return { kind: 'changed', items: describeBaselineDrift(rec.baseline, workdir, drift) };
+    } catch (err) {
+      this.warn(`baseline check failed: ${errText(err)}`);
+      return { kind: 'missing' };
+    }
+  }
+
+  private async pauseForBaseline(
+    agent: unknown,
+    rec: ManagedGoalRecord,
+    goal: GoalViewLike,
+    drift: { kind: 'missing' } | { kind: 'changed'; items: string[] },
+  ): Promise<PreToolDecision> {
+    const sid = rec.sessionId;
+    const changed = drift.kind === 'changed';
+    const files = changed ? drift.items : [];
+    this.pendingPause.set(sid, {
+      code: changed ? 'baseline-changed' : 'baseline-missing',
+      at: this.now(),
+      ...(changed && files.length > 0 ? { files, message: files.join('\n') } : {}),
+    });
+    let paused = false;
+    try {
+      await this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+      paused = true;
+    } catch (err) {
+      this.pendingPause.delete(sid);
+      this.warn(`baseline pause failed: ${errText(err)}`);
+    }
+    this.reconcileInternal(agent);
+    this.emit(agent);
+    const detail = changed
+      ? `受保护的测试/配置或工作目录发生了变化：\n${files.join('\n')}`
+      : '该目标缺少冻结的验收基线（可能来自旧版本记录或基线文件丢失）';
+    const nextLine = paused
+      ? '目标已自动暂停。请等待用户检查并点“继续”；用户继续时会按当前文件重新冻结基线。'
+      : '自动暂停失败，但本次完成仍被拒绝；请把情况告诉用户，不要继续修改测试或配置。';
+    return {
+      kind: 'deny',
+      reason: `[astra-mode] 验收基线检查未通过，本次不能完成。\n${detail}\n${nextLine}`,
+      info: {
+        name: changed ? 'AstraBaselineChanged' : 'AstraBaselineMissing',
+        code: changed ? 'ASTRA_BASELINE_CHANGED' : 'ASTRA_BASELINE_MISSING',
+      },
+    };
   }
 
   private async runVerify(agent: unknown, rec: ManagedGoalRecord, signal?: AbortSignal): Promise<VerifyOutcome> {
@@ -659,7 +940,8 @@ export class Governor {
     const fresh = this.records.get(sid);
     if (fresh && fresh.goalId === rec.goalId) {
       fresh.lastVerify = record;
-      fresh.verifiedBy = pass ? 'gate' : null;
+      fresh.verifiedBy = null;
+      this.gateApprovals.delete(sid);
       fresh.progress.stallRounds = 0;
       fresh.progress.hadProgressThisRound = true;
       if (pass) {
@@ -830,6 +1112,7 @@ export class Governor {
       this.loaded.add(sid);
       this.stopTimer(sid);
       this.pendingPause.delete(sid);
+      this.gateApprovals.delete(sid);
       try {
         this.opts.store.deleteRecord(sid);
       } catch (err) {
@@ -840,14 +1123,25 @@ export class Governor {
 
     switch (goal.phase) {
       case 'complete': {
-        const next = rec.verifiedBy === 'gate'
+        const approval = this.gateApprovals.get(sid);
+        // A completed-verified record was already finalized from a live approval;
+        // subsequent snapshots must not downgrade it after the approval is consumed.
+        const gateVerified = rec.verifiedBy === 'gate' && (
+          rec.phase === 'complete-verified'
+          || (approval !== undefined
+            && approval.goalId === rec.goalId
+            && approval.revision === goal.revision - 1)
+        );
+        this.gateApprovals.delete(sid);
+        const next = gateVerified
           ? 'complete-verified'
           : rec.verifiedBy === 'human'
             ? 'complete-by-human'
             : 'complete-unverified';
-        if (rec.phase !== next || rec.pauseReason !== null) {
+        if (rec.phase !== next || rec.pauseReason !== null || (!gateVerified && rec.verifiedBy === 'gate')) {
           rec.phase = next as ManagedGoalRecord['phase'];
           rec.pauseReason = null;
+          if (!gateVerified && rec.verifiedBy === 'gate') rec.verifiedBy = null;
           touch();
         }
         this.stopTimer(sid);
@@ -855,9 +1149,11 @@ export class Governor {
         break;
       }
       case 'blocked': {
-        if (rec.phase !== 'blocked' || rec.pauseReason !== null) {
+        this.gateApprovals.delete(sid);
+        if (rec.phase !== 'blocked' || rec.pauseReason !== null || rec.verifiedBy === 'gate') {
           rec.phase = 'blocked';
           rec.pauseReason = null;
+          if (rec.verifiedBy === 'gate') rec.verifiedBy = null;
           touch();
         }
         this.stopTimer(sid);
@@ -865,9 +1161,11 @@ export class Governor {
         break;
       }
       case 'paused': {
-        if (rec.phase !== 'paused') {
+        this.gateApprovals.delete(sid);
+        if (rec.phase !== 'paused' || rec.verifiedBy === 'gate') {
           rec.phase = 'paused';
           rec.pauseReason = this.pendingPause.get(sid) ?? { code: 'external', at: this.now() };
+          if (rec.verifiedBy === 'gate') rec.verifiedBy = null;
           touch();
         }
         this.pendingPause.delete(sid);
@@ -884,16 +1182,37 @@ export class Governor {
             rec.consecutiveVerifyFailures = 0;
             rec.progress.stallRounds = 0;
             rec.progress.hadProgressThisRound = false;
+            if (rec.verify) {
+              try {
+                rec.baseline = captureBaseline(this.workdirOf(agent), rec.verify.command, this.now());
+              } catch (err) {
+                this.warn(`recapture baseline on resume failed: ${errText(err)}`);
+                rec.baseline = null;
+              }
+            } else {
+              rec.baseline = null;
+            }
+            rec.workspace = this.captureWorkspaceFor(agent);
+            this.gateApprovals.delete(sid);
             touch();
           } else if (rec.armedAt === null) {
             rec.armedAt = this.now();
             touch();
+          } else {
+            const approval = this.gateApprovals.get(sid);
+            if (rec.verifiedBy === 'gate' && (!approval || approval.goalId !== rec.goalId || approval.revision !== goal.revision)) {
+              rec.verifiedBy = null;
+              this.gateApprovals.delete(sid);
+              touch();
+            }
           }
           this.ensureTimer(agent, rec);
         } else {
-          if (rec.phase !== 'paused' || rec.pauseReason?.code !== 'host') {
+          this.gateApprovals.delete(sid);
+          if (rec.phase !== 'paused' || rec.pauseReason?.code !== 'host' || rec.verifiedBy === 'gate') {
             rec.phase = 'paused';
             rec.pauseReason = this.pendingPause.get(sid) ?? { code: 'host', at: this.now() };
+            if (rec.verifiedBy === 'gate') rec.verifiedBy = null;
             touch();
           }
           this.pendingPause.delete(sid);
@@ -949,12 +1268,81 @@ export class Governor {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     for (const sid of [...this.timers.keys()]) this.stopTimer(sid);
+
+    // Fail closed when the plugin is disabled or reloaded: pause every armed managed
+    // goal we still own so no unguarded goal keeps auto-running without the gate.
+    const candidates = new Map<string, ManagedGoalRecord>();
+    const knownSessions = new Set<string>();
+    for (const rec of this.records.values()) {
+      knownSessions.add(rec.sessionId);
+      if (rec.phase === 'running' || rec.phase === 'paused') candidates.set(rec.sessionId, rec);
+    }
+    try {
+      for (const rec of this.opts.store.listRecords()) {
+        knownSessions.add(rec.sessionId);
+        if ((rec.phase === 'running' || rec.phase === 'paused') && !candidates.has(rec.sessionId)) {
+          candidates.set(rec.sessionId, rec);
+        }
+      }
+    } catch (err) {
+      this.warn(`list records during shutdown failed: ${errText(err)}`);
+    }
+    for (const [sid, rec] of candidates) {
+      const agent = this.agents.get(sid) ?? this.resolveAgent(sid);
+      if (!agent) continue;
+      const goal = this.safeGetGoal(agent);
+      if (!goal || goal.id !== rec.goalId || goal.phase !== 'active' || goal.activation !== 'armed') continue;
+      try {
+        this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+        rec.phase = 'paused';
+        rec.pauseReason = { code: 'host', at: this.now() };
+        rec.verifiedBy = null;
+        rec.updatedAt = this.now();
+        this.store(rec);
+      } catch (err) {
+        this.warn(`shutdown pause failed for ${sid}: ${errText(err)}`);
+      }
+    }
+
+    // Ownership markers outlive their records: pause any native goal whose managed record
+    // vanished, so a lost record file never leaves an unguarded goal auto-running after shutdown.
+    let markers: Array<{ sessionId: string; goalId: string }> = [];
+    try {
+      markers = this.opts.store.listGoalMarkers();
+    } catch (err) {
+      this.warn(`list goal markers during shutdown failed: ${errText(err)}`);
+    }
+    for (const marker of markers) {
+      if (knownSessions.has(marker.sessionId)) continue;
+      const agent = this.agents.get(marker.sessionId) ?? this.resolveAgent(marker.sessionId);
+      if (!agent) continue;
+      const goal = this.safeGetGoal(agent);
+      if (!goal || goal.id !== marker.goalId || goal.phase !== 'active' || goal.activation !== 'armed') continue;
+      try {
+        this.goals().pause(agent, { id: goal.id, revision: goal.revision });
+        this.warn(`paused orphaned managed goal ${marker.goalId} (session ${marker.sessionId}): managed record is missing`);
+      } catch (err) {
+        this.warn(`shutdown pause failed for orphaned goal ${marker.sessionId}: ${errText(err)}`);
+      }
+    }
+
+    this.gateApprovals.clear();
     this.listeners.clear();
     this.agents.clear();
     this.pendingPause.clear();
     this.pending.clear();
+  }
+
+  private resolveAgent(sid: string): unknown {
+    try {
+      return this.opts.resolveAgent?.(sid);
+    } catch (err) {
+      this.warn(`resolve agent during shutdown failed: ${errText(err)}`);
+      return undefined;
+    }
   }
 }
 
