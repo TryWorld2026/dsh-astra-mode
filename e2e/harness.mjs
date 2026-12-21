@@ -167,10 +167,40 @@ export function createProfile({ home, binPath, binDir, tgz, withPlugin = true, p
   return { home, profileDir, profile };
 }
 
-/** Write the profile overlay selecting either the mock LLM or a real DeepSeek model. */
-export function writeProfileOverlay({ profileDir, mockPort, realModel, documentsDirectory }) {
+/**
+ * Write the profile overlay selecting the mock LLM, the official DeepSeek API
+ * (provider `deepseek`) or a Magpie gateway route (provider `magpie`).
+ */
+export function writeProfileOverlay({ profileDir, mockPort, realModel, provider = 'deepseek', magpieBaseUrl, documentsDirectory }) {
   const lines = [];
-  if (realModel) {
+  if (realModel && provider === 'magpie') {
+    const baseURL = magpieBaseUrl ?? 'http://127.0.0.1:3425/v1';
+    lines.push(
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: magpie',
+      `    model: ${realModel}`,
+      '- insert:',
+      '    - id: llm-pi-ai-magpie',
+      "      name: '@deepseek-ai/dsh-llm-pi-ai/provider'",
+      '      config:',
+      '        provider: magpie',
+      '        displayName: Magpie',
+      '        apiKeyEnv: MAGPIE_GATEWAY_KEY',
+      '        api: openai-completions',
+      `        baseURL: ${baseURL}`,
+      '        models:',
+      `          - id: ${realModel}`,
+      '            name: Magpie Model',
+      '            contextWindow: 1000000',
+      '            input: [text, image]',
+      '            reasoningEfforts:',
+      '              low: low',
+      '              high: high',
+      '              max: max',
+      '        streamIdleTimeoutMs: 600000',
+    );
+  } else if (realModel) {
     lines.push(
       '- id: agent-default-model',
       '  config:',

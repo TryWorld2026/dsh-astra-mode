@@ -178,6 +178,7 @@ function renderReport(ctx) {
   lines.push('# Astra Mode benchmark report', '');
   lines.push(`- Generated: ${meta.generatedAt ?? new Date().toISOString()}`);
   lines.push(`- Model: ${meta.model ?? 'unknown'}${meta.model === 'mock' ? ' (harness smoke only — not maturity evidence)' : ''}`);
+  if (meta.provider && meta.provider !== 'mock') lines.push(`- Provider: ${meta.provider}`);
   lines.push(`- Modes: ${MODES.join(', ')}`);
   lines.push(`- Tasks: ${tasks.length} × ${repeats} repeat(s)`);
   if (meta.dshVersion) lines.push(`- DSH: ${meta.dshVersion}`);

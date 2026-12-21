@@ -45,7 +45,7 @@ function quote(path) {
 }
 
 function parseArgs(argv) {
-  const opts = { model: 'real', mode: 'both', tasks: 'all', repeats: 2, out: null, gate: false, timeoutMs: null, resume: false };
+  const opts = { model: 'real', provider: null, mode: 'both', tasks: 'all', repeats: 2, out: null, gate: false, timeoutMs: null, resume: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -54,6 +54,7 @@ function parseArgs(argv) {
       return argv[i];
     };
     if (arg === '--model') opts.model = value();
+    else if (arg === '--provider') opts.provider = value();
     else if (arg === '--mode') opts.mode = value();
     else if (arg === '--tasks') opts.tasks = value();
     else if (arg === '--repeats') opts.repeats = Number(value());
@@ -64,6 +65,9 @@ function parseArgs(argv) {
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!['mock', 'real'].includes(opts.model)) throw new Error(`--model must be mock or real, got ${opts.model}`);
+  opts.provider = opts.provider ?? (process.env.ASTRA_BENCH_PROVIDER ?? '').trim() ?? 'deepseek';
+  if (opts.provider === '') opts.provider = 'deepseek';
+  if (!['deepseek', 'magpie'].includes(opts.provider)) throw new Error(`--provider must be deepseek or magpie, got ${opts.provider}`);
   if (!['astra', 'native', 'both'].includes(opts.mode)) throw new Error(`--mode must be astra, native or both, got ${opts.mode}`);
   if (!Number.isInteger(opts.repeats) || opts.repeats < 1) throw new Error(`--repeats must be a positive integer, got ${opts.repeats}`);
   if (opts.timeoutMs !== null && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0)) throw new Error(`--timeout-ms must be positive, got ${opts.timeoutMs}`);
@@ -185,16 +189,25 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
       mock = await startMockLlm({ logDir: mockLogDir, scenarioFile });
       writeProfileOverlay({ profileDir: host.profileDir, mockPort: mock.port, documentsDirectory });
     } else {
-      writeProfileOverlay({ profileDir: host.profileDir, realModel: opts.benchModel, documentsDirectory });
+      writeProfileOverlay({
+        profileDir: host.profileDir,
+        realModel: opts.benchModel,
+        provider: opts.provider,
+        magpieBaseUrl: opts.magpieBaseUrl,
+        documentsDirectory,
+      });
     }
 
     const port = await getFreePort();
+    const dshEnvExtra = opts.model === 'mock'
+      ? { MOCK_API_KEY: 'dummy' }
+      : (opts.provider === 'magpie' ? { MAGPIE_GATEWAY_KEY: process.env.MAGPIE_GATEWAY_KEY } : {});
     dsh = await launchDsh({
       home: host.home,
       binPath: host.dsh.binPath,
       binDir: host.dsh.binDir,
       port,
-      env: opts.model === 'mock' ? { MOCK_API_KEY: 'dummy' } : {},
+      env: dshEnvExtra,
     });
 
     context = await newContext();
@@ -292,14 +305,25 @@ function logRun(run) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.model === 'real') {
-    const key = process.env.DEEPSEEK_API_KEY;
-    if (!key || key.trim() === '') {
-      console.error('BENCH_MISSING_CREDENTIAL: --model real requires DEEPSEEK_API_KEY in the environment; refusing to fall back to the mock model.');
-      process.exitCode = 2;
-      return;
+    if (opts.provider === 'magpie') {
+      const key = process.env.MAGPIE_GATEWAY_KEY;
+      if (!key || key.trim() === '') {
+        console.error('BENCH_MISSING_CREDENTIAL: --provider magpie requires MAGPIE_GATEWAY_KEY in the environment; refusing to fall back to the mock model.');
+        process.exitCode = 2;
+        return;
+      }
+    } else {
+      const key = process.env.DEEPSEEK_API_KEY;
+      if (!key || key.trim() === '') {
+        console.error('BENCH_MISSING_CREDENTIAL: --model real requires DEEPSEEK_API_KEY in the environment (or pass --provider magpie with MAGPIE_GATEWAY_KEY); refusing to fall back to the mock model.');
+        process.exitCode = 2;
+        return;
+      }
     }
   }
-  opts.benchModel = (process.env.ASTRA_BENCH_MODEL ?? '').trim() || 'deepseek-flash';
+  opts.benchModel = (process.env.ASTRA_BENCH_MODEL ?? '').trim()
+    || (opts.provider === 'magpie' ? 'opencode-go/deepseek-v4.1-flash' : 'deepseek-flash');
+  opts.magpieBaseUrl = (process.env.MAGPIE_GATEWAY_BASE_URL ?? '').trim() || 'http://127.0.0.1:3425/v1';
   opts.timeoutMs = opts.timeoutMs ?? (opts.model === 'mock' ? 120000 : 900000);
   const modes = opts.mode === 'both' ? MODES : [opts.mode];
   const selectedTasks = opts.taskIds.map(id => TASKS.find(task => task.id === id));
@@ -327,7 +351,7 @@ async function main() {
     }
   }
 
-  console.error(`[bench] model=${opts.model}${opts.model === 'real' ? ` (${opts.benchModel})` : ''} modes=${modes.join(',')} tasks=${selectedTasks.length} repeats=${opts.repeats} timeout=${opts.timeoutMs}ms pending=${pending.length}`);
+  console.error(`[bench] model=${opts.model}${opts.model === 'real' ? ` (${opts.benchModel}${opts.provider === 'magpie' ? ` via magpie ${opts.magpieBaseUrl}` : ''})` : ''} modes=${modes.join(',')} tasks=${selectedTasks.length} repeats=${opts.repeats} timeout=${opts.timeoutMs}ms pending=${pending.length}`);
   if (opts.model === 'mock') {
     console.error('[bench] mock results only verify the harness; they are not maturity evidence.');
   }
@@ -336,6 +360,7 @@ async function main() {
     generatedAt: new Date().toISOString(),
     model: modelLabel,
     modelKind: opts.model,
+    provider: opts.model === 'mock' ? 'mock' : opts.provider,
     modes,
     tasks: selectedTasks.map(task => task.id),
     repeats: opts.repeats,
