@@ -9,6 +9,7 @@ interface SettingsForm {
   wall: string;
   stall: string;
   rounds: string;
+  verifyFailures: string;
   timeoutSec: string;
   progressTools: string;
   promptHint: boolean;
@@ -20,6 +21,7 @@ function formFrom(config: AstraConfig): SettingsForm {
     wall: String(config.defaultMaxWallMinutes),
     stall: String(config.defaultMaxStallRounds),
     rounds: String(config.defaultMaxGoalRounds),
+    verifyFailures: String(config.defaultMaxVerifyFailures),
     timeoutSec: String(Math.round(config.verifyTimeoutMs / 1000)),
     progressTools: config.progressTools.join(', '),
     promptHint: config.promptHint,
@@ -106,6 +108,7 @@ export function AstraSettings() {
       defaultMaxWallMinutes: parseNumber(form.wall),
       defaultMaxStallRounds: parseNumber(form.stall),
       defaultMaxGoalRounds: parseNumber(form.rounds),
+      defaultMaxVerifyFailures: parseNumber(form.verifyFailures),
       verifyTimeoutMs: timeoutSec === undefined ? undefined : Math.round(timeoutSec * 1000),
       progressTools: tools,
       promptHint: form.promptHint,
@@ -163,6 +166,10 @@ export function AstraSettings() {
               <div className="astra-field">
                 <label htmlFor={`${ids}-rounds`}>{t('settings.defaultRounds')}</label>
                 <input id={`${ids}-rounds`} className="astra-input" type="number" min={1} max={config.maxGoalRoundsCeil} value={form.rounds} onChange={e => set('rounds', e.target.value)} />
+              </div>
+              <div className="astra-field">
+                <label htmlFor={`${ids}-verify-failures`}>{t('settings.defaultVerifyFailures')}</label>
+                <input id={`${ids}-verify-failures`} className="astra-input" type="number" min={0} max={config.maxVerifyFailuresCeil} value={form.verifyFailures} onChange={e => set('verifyFailures', e.target.value)} />
               </div>
               <div className="astra-field">
                 <label htmlFor={`${ids}-timeout`}>{t('settings.verifyTimeout')}</label>

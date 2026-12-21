@@ -65,6 +65,12 @@ export interface GovernorOptions {
   shell: () => ShellLike | undefined;
   /** Session working directory used for acceptance commands. */
   workdir: (agent: unknown) => string;
+  /**
+   * Resolve the calling session's sandbox policy for acceptance commands.
+   * Omitting the policy from shell.resolve() falls back to the deployment
+   * default (read-only), even when the user granted the session full access.
+   */
+  sandboxPolicy?: (agent: unknown) => unknown;
   now?: () => number;
   logger?: { info?: (msg: string) => void; warn?: (msg: string) => void };
 }
@@ -202,6 +208,9 @@ export class Governor {
       `Before the goal may be completed, the host runs this acceptance command in the session working directory: \`${rec.verify.command}\``,
       'When you believe the work is done, call update_goal with action "complete" (and the current revision). Completion counts only if the command exits 0.',
       'If the host reports that acceptance did not pass, it keeps the goal active and returns the tail of the command output. Fix the reported problems, then call update_goal action "complete" again. Never claim the goal is complete in prose when acceptance has not passed.',
+      ...(rec.maxVerifyFailures > 0
+        ? [`If acceptance fails ${rec.maxVerifyFailures} times in a row, the host pauses the goal automatically so the user can inspect it. Do not keep retrying the same unchanged failure; stop and let the user resume after a real fix.`]
+        : []),
       'Do not try to switch the acceptance command off; only the user controls the plugin settings.',
     ].join('\n');
   }
@@ -247,6 +256,7 @@ export class Governor {
       maxWallMinutes: norm.maxWallMinutes,
       maxStallRounds: norm.maxStallRounds,
       maxGoalRounds: norm.maxGoalRounds,
+      maxVerifyFailures: norm.maxVerifyFailures,
       phase: 'running',
       armedAt: now,
       createdAt: now,
@@ -255,6 +265,7 @@ export class Governor {
       progress: { round: 0, hadProgressThisRound: false, stallRounds: 0 },
       lastVerify: null,
       verifyFailures: 0,
+      consecutiveVerifyFailures: 0,
       verifiedBy: null,
     };
     this.store(rec);
@@ -491,8 +502,22 @@ export class Governor {
   handleToolResult(exec: ToolExecLike, result: unknown): void {
     const agent = exec?.agent;
     const name = exec?.name;
-    if (!agent || !name || !this.config.progressTools.includes(name)) return;
-    if ((result as { isError?: boolean } | undefined)?.isError === true) return;
+    if (!agent || !name) return;
+    const isError = (result as { isError?: boolean } | undefined)?.isError === true;
+    if (name === 'update_goal' && isError) {
+      // The gate may have approved an exit-0 verification, but the native update_goal
+      // itself can still fail (stale revision, concurrent pause, ...). Never leave a
+      // pre-approval behind that would later turn a human/native completion into
+      // "verified by gate".
+      const rec = this.reconcileInternal(agent);
+      if (rec && rec.phase === 'running' && rec.verifiedBy === 'gate') {
+        rec.verifiedBy = null;
+        rec.updatedAt = this.now();
+        this.store(rec);
+        this.emit(agent);
+      }
+    }
+    if (!this.config.progressTools.includes(name) || isError) return;
     const rec = this.reconcileInternal(agent);
     if (!rec || rec.phase !== 'running' || rec.progress.round <= 0) return;
     if (rec.progress.hadProgressThisRound) return;
@@ -590,12 +615,14 @@ export class Governor {
     } else {
       try {
         const workdir = this.opts.workdir(agent);
+        const sandboxPolicy = this.opts.sandboxPolicy?.(agent);
         const request = shell.resolve({
           command: verify.command,
           workdir,
           timeoutMs: verify.timeoutMs,
           onExpiry: 'kill',
           signal,
+          ...(sandboxPolicy !== undefined ? { sandboxPolicy } : {}),
         });
         const execution: any = await shell.execute(request);
         const result: any = execution && typeof execution.result === 'function' ? await execution.result() : execution;
@@ -626,16 +653,48 @@ export class Governor {
       ...(error !== undefined ? { error } : {}),
     };
 
+    let autoPaused = false;
+    let failureStreak = 0;
+    let failureLimit = 0;
     const fresh = this.records.get(sid);
     if (fresh && fresh.goalId === rec.goalId) {
       fresh.lastVerify = record;
       fresh.verifiedBy = pass ? 'gate' : null;
       fresh.progress.stallRounds = 0;
       fresh.progress.hadProgressThisRound = true;
-      if (!pass) fresh.verifyFailures += 1;
+      if (pass) {
+        fresh.consecutiveVerifyFailures = 0;
+      } else {
+        fresh.verifyFailures += 1;
+        fresh.consecutiveVerifyFailures += 1;
+      }
       fresh.updatedAt = this.now();
       this.store(fresh);
       this.emit(agent);
+
+      if (!pass && fresh.phase === 'running' && fresh.maxVerifyFailures > 0
+        && fresh.consecutiveVerifyFailures >= fresh.maxVerifyFailures) {
+        const live = this.safeGetGoal(agent);
+        if (live && live.id === fresh.goalId && live.phase === 'active' && live.activation === 'armed') {
+          failureStreak = fresh.consecutiveVerifyFailures;
+          failureLimit = fresh.maxVerifyFailures;
+          this.pendingPause.set(sid, {
+            code: 'verify-failures',
+            failures: failureStreak,
+            limit: failureLimit,
+            at: this.now(),
+          });
+          try {
+            await this.goals().pause(agent, { id: live.id, revision: live.revision });
+          } catch (err) {
+            this.pendingPause.delete(sid);
+            this.warn(`verify-failure pause failed: ${errText(err)}`);
+          }
+          const after = this.reconcileInternal(agent);
+          autoPaused = after?.phase === 'paused' && after.pauseReason?.code === 'verify-failures';
+          this.emit(agent);
+        }
+      }
     }
 
     let reason = '';
@@ -646,11 +705,14 @@ export class Governor {
       else if (aborted) status = '验收被取消';
       else if (error !== undefined) status = `验收无法执行：${error}`;
       else status = `验收未通过（退出码 ${exitCode === null ? 'null' : exitCode}）`;
+      const nextLine = autoPaused
+        ? `[astra-mode] 已连续 ${failureStreak} 次验收失败，达到上限 ${failureLimit} 次，目标已自动暂停。请等待用户点“继续”后，根据上面的输出修复问题，再调用 update_goal(action="complete")。不要只描述计划。`
+        : '[astra-mode] 目标仍保持 active，本轮不能完成。请根据上面的输出修复问题，然后再次调用 update_goal(action="complete")。不要在验收未通过时只用文字宣称完成。';
       reason = [
         `[astra-mode] ${status}。命令：\`${verify.command}\`，耗时 ${durationMs} ms。`,
         `输出尾部：`,
         tail === '' ? '(无输出)' : tail,
-        '[astra-mode] 目标仍保持 active，本轮不能完成。请根据上面的输出修复问题，然后再次调用 update_goal(action="complete")。不要在验收未通过时只用文字宣称完成。',
+        nextLine,
       ].join('\n');
     }
     return { pass, goalId: rec.goalId, reason, record };
@@ -819,6 +881,7 @@ export class Governor {
             rec.armedAt = this.now();
             rec.pauseReason = null;
             rec.verifiedBy = null;
+            rec.consecutiveVerifyFailures = 0;
             rec.progress.stallRounds = 0;
             rec.progress.hadProgressThisRound = false;
             touch();

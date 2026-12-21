@@ -41,7 +41,7 @@ dsh plugin --profile web add dsh-astra-mode
 
 # Web/CLI profile：从本地 tarball 安装（离线/开发）
 npm pack
-dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
+dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
 
 # DSH 桌面端：打开 插件 → 添加插件，填入 dsh-astra-mode、Git 仓库地址或本地路径，启用后重启
 # （桌面 profile 由 Electron 管理，不能直接用 dsh plugin CLI 写入）
@@ -49,7 +49,7 @@ dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
 
 GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓库安装时，`npm install` 的 `prepare` 脚本会构建 `dist`）。
 
-安装后重启 DSH 对应 profile。在 DSH 0.3.0-rc.4 的隔离 web profile 上已用 `scripts/mock-llm.mjs`（本地 OpenAI 兼容脚本模型）走通完整失败/刹车链路：验收首次失败拒绝 → 连续 3 轮无进展自动暂停 → 人工恢复 → 再次验收通过。桌面 DSH 0.3.0-rc.4 上另用真实模型走通了一键流程：点击 ∞ 只进入待命、不弹面板 → 普通对话框发送修 bug 任务 → 插件自动创建原生 goal（界面显示运行中）→ 模型修改文件并调用 `update_goal(complete)` → 闸门真实运行验收命令（退出码 0，652 ms）→ 显示“已验收完成”和输出尾部。
+安装后重启 DSH 对应 profile。在 DSH 0.3.0-rc.4 的隔离 web profile 上已用 `scripts/mock-llm.mjs`（本地 OpenAI 兼容脚本模型）走通完整失败/刹车链路：验收首次失败拒绝 → 连续 3 轮无进展自动暂停 → 人工恢复 → 再次验收通过。桌面 DSH 0.3.0-rc.4 上另用真实模型走通了一键流程（0.1.0 记录）：点击 ∞ 只进入待命、不弹面板 → 普通对话框发送修 bug 任务 → 插件自动创建原生 goal（界面显示运行中）→ 模型修改文件并调用 `update_goal(complete)` → 闸门真实运行验收命令（退出码 0，652 ms）→ 显示“已验收完成”和输出尾部。0.2.1 又用真实模型复验了连续失败自动暂停、恢复后的拒绝重试和最终通过（见 CHANGELOG）。
 
 界面开关是输入区底部工具栏（`conversation.input.left`，与 `完全权限`、`+` 同排）里的紧凑分段控件：左边 **∞ 主按钮**负责一键待命/取消、点击状态文字打开面板，右边 **⌄ 高级选项**直接打开表单或状态。主按钮按状态着色（灰=关、陶土橙脉冲=运行、琥珀=暂停/未验收、绿=已验收、红=阻塞）。颜色用 `light-dark()` 跟随宿主注入的 `color-scheme`，不跟操作系统主题硬拼；面板与控件左边缘对齐，不盖住左侧导航栏。
 
@@ -57,7 +57,7 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 
 1. 打开任意会话（等当前回复结束），在输入区底部工具栏点一下 **`∞ 持久模式`**。主按钮变成陶土橙色的 **`∞ 待命中`**，不会弹面板。
 2. 像平常一样在对话框里说出任务并发送。这条普通用户消息同时成为 DSH 原生 goal 的 objective（原文会保留为你的正常用户回合，不会变成隐藏指令）。再点一次 **∞** 主按钮可取消待命。
-3. 想给一键创建的目标自动配验收命令：到 **设置 → Astra 持久模式** 填入 **默认验收命令**（例如 `npm test`）；它会在每个新目标完成前自动运行。留空则只续跑和刹车。验收超时、墙钟、无进展轮数和最大轮数也在设置页改默认值。
+3. 想给一键创建的目标自动配验收命令：到 **设置 → Astra 持久模式** 填入 **默认验收命令**（例如 `npm test`）；它会在每个新目标完成前自动运行。留空则只续跑和刹车。验收超时、墙钟、无进展轮数、最大轮数以及**连续验收失败上限**也在设置页改默认值。
 4. 需要一次性指定不同的目标、验收命令或刹车参数时，点右侧的 **⌄（高级选项）** 打开完整表单：填目标、验收命令与高级设置后点 **开始持久模式**。运行中/暂停/被阻塞时，点 **∞ 主按钮**可查看状态面板。
 5. 运行期间主按钮显示状态与已运行时间（过长自动省略）；面板里能看到当前轮次、上次验收结果（通过/失败、退出码、耗时、输出尾部）与累计失败次数。**已验收完成**后，点主按钮可以为下一条消息重新进入一键待命；点 **⌄** 查看上次验收卡与清除记录。
 6. 你可以随时 **暂停 / 继续 / 清除**；**强制完成** 需要二次确认，会跳过验收并记录为“人工确认完成”。
@@ -69,9 +69,9 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 ### 验收闸门
 
 - 触发点：`tools/pre-execute` 钩子中，`exec.name === 'update_goal'` 且参数 `action === 'complete'`，并且该会话有由本插件托管的运行中目标、配置了验收命令。
-- 执行：通过 DSH 的 shell 服务在会话工作目录运行命令，超时默认 600 秒，到期 `onExpiry: 'kill'`；输出保留尾部 2000 字符（配置常量）。
+- 执行：通过 DSH 的 shell 服务在会话工作目录运行命令，超时默认 600 秒，到期 `onExpiry: 'kill'`；输出保留尾部 2000 字符（配置常量）。命令继承原会话的沙箱策略（如“完全权限”会话可写工作区），与模型自己的工具权限一致；只读会话里的验收仍是只读，需要写入的验收应改用只读检查或在有权限的会话中运行。
 - 通过条件：shell 正常返回、`exitCode === 0`、未超时、未取消。通过则记录 `verifiedBy = gate`，放行完成，状态为 **已验收完成**。
-- 失败：本次 `complete` 被 `deny`，模型收到工具错误（含退出码/超时/取消状态与输出尾部），目标保持 active，官方循环继续。失败输出本身也算本轮有进展，并清零连续无进展计数，避免刚拿到报错就被刹车。
+- 失败：本次 `complete` 被 `deny`，模型收到工具错误（含退出码/超时/取消状态与输出尾部），目标保持 active，官方循环继续。失败输出本身也算本轮有进展，并清零连续无进展计数，避免刚拿到报错就被刹车。同一次失败会让**连续验收失败计数 +1**；验收通过则清零。零退出码放行后，若原生 `update_goal` 最终仍报错，插件会撤销本次“闸门已放行”标记，不把之后的人工完成误记为已验收。
 - 没有 shell 服务或验收命令无法执行，同样按失败处理，不会静默放行。
 - 若目标在 DSH 原生入口（或别的途径）被完成，插件不会重新打开它，而是把状态标成 **已完成 · 未验收** 并给出提示；你始终是最终决定者。
 - 模型本轮不调用 `complete` 就不会触发闸门——闸门是“宣布完成时的守门员”，不是持续运行的裁判。
@@ -80,6 +80,7 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 
 - **墙钟**：从目标 armed（创建成功或你点“继续”恢复）开始计时，到点后调用官方 `pause`。点“继续”后重新计时。DSH 重启后原生目标默认 disarmed，计时器随之休眠，不会在后台偷偷继续。
 - **停滞**：每个 goal 轮次开始时结算上一轮——只要该轮有任意一次成功的写工具调用（默认 `write`、`edit`、`apply_patch`、`str_replace_editor`），连续无进展计数清零，否则加一；达到上限即调用官方 `pause`。成功的验收运行会重置停滞计数。
+- **连续验收失败**：同一目标连续 N 次验收未通过（退出码非 0、超时、取消、缺少 shell 等都属于未通过）后自动调用官方 `pause`，暂停原因记为 `verify-failures`。默认上限 3 次；设置 0 可只报告失败而不自动暂停。每次验收通过清零计数，用户点“继续”也会把连续计数清零（历史累计失败次数保留）；每次失败仍逐次计数，不会因为画面暂停就无限刷模型。
 - 停滞检测是启发式的：只认写工具成功返回，不解析 diff，也不把 shell 命令里的副作用算作进展。只读分析型目标、或只靠脚本改文件的目标可能被误判；可调大阈值、改名单位或设 0 关闭。墙钟是硬上限。
 - 本版没有 token / 费用预算，只有时间与轮次刹车。
 
@@ -99,10 +100,12 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 | `maxWallMinutesCeil` | 1440 | 单次墙钟上限的最大可配分钟数 |
 | `maxStallRoundsCeil` | 50 | 连续无进展轮数上限的最大可配值 |
 | `maxGoalRoundsCeil` | 256 | 最大轮数上限的最大可配值 |
+| `maxVerifyFailuresCeil` | 20 | 连续验收失败上限的最大可配值 |
 | `verifyTimeoutCeilMs` | 3600000 | 验收超时上限 |
 | `defaultMaxWallMinutes` | 90 | 新建目标默认墙钟（0 关闭） |
 | `defaultMaxStallRounds` | 3 | 新建目标默认无进展轮数（0 关闭） |
 | `defaultMaxGoalRounds` | 64 | 新建目标默认最大轮数 |
+| `defaultMaxVerifyFailures` | 3 | 新建目标默认连续验收失败上限（0 关闭） |
 | `defaultVerifyCommand` | `''` | 一键待命/面板创建时默认使用的验收命令；空则不启用闸门 |
 | `verifyTimeoutMs` | 600000 | 默认验收超时（毫秒） |
 | `verifyOutputTailChars` | 2000 | 验收输出尾部保留字符数 |
@@ -113,7 +116,7 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 
 - `GET  /state?sessionId=…` — 当前会话托管状态（无活体 agent 时 404 `AGENT_NOT_FOUND`）
 - `GET  /config` · `POST /config` — 读取/保存默认值
-- `POST /arm` — `{sessionId, objective, verifyCommand?, maxWallMinutes?, maxStallRounds?, maxGoalRounds?, verifyTimeoutMs?}`
+- `POST /arm` — `{sessionId, objective, verifyCommand?, maxWallMinutes?, maxStallRounds?, maxGoalRounds?, maxVerifyFailures?, verifyTimeoutMs?}`
 - `POST /pending` — `{sessionId, enabled: true|false}`，开启/取消下一条用户消息的一键待命
 - `POST /pause` · `POST /resume` · `POST /clear` — `{sessionId}`
 - `POST /force-complete` — `{sessionId, confirm: true}`
@@ -124,7 +127,7 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 ```bash
 npm install
 npm run typecheck
-npm test          # vitest：8 个测试文件、107 个用例
+npm test          # vitest：8 个测试文件、118 个用例
 npm run build     # tsup：host ESM → dist/index.js，client CJS（window.__ModuleLoader__）→ dist/client/index.js
 npm run check     # typecheck + test + build
 ```
@@ -136,7 +139,7 @@ src/
   index.ts                 host 入口：配置、订阅 goal 事件、注册工具钩子/提示、挂载 HTTP
   host/governor.ts         核心：托管记录、验收闸门、墙钟/停滞刹车、状态快照
   host/http.ts             /api/plugins/astra-mode 路由与 SSE（基于 DSH webServer）
-  host/store.ts            插件数据目录持久化（原子写）
+  host/store.ts            插件数据目录持久化（原子写、schema v1→v2 迁移）
   client/index.tsx         注册 conversation.input.left 与 settings.section 槽位
   client/AstraDock.tsx     ∞ 按钮与弹层
   client/AstraSettings.tsx 设置页

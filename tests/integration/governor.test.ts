@@ -49,7 +49,7 @@ describe('arm / clear lifecycle', () => {
     expect(snap.sessionId).toBe(SID);
     expect(snap.liveGoal).toMatchObject({ id: 'goal-1', phase: 'active', activation: 'armed', roundsStarted: 0 });
     expect(snap.record).toMatchObject({
-      schema: 1,
+      schema: 2,
       sessionId: SID,
       goalId: 'goal-1',
       objective: 'make the test suite pass',
@@ -57,9 +57,11 @@ describe('arm / clear lifecycle', () => {
       maxWallMinutes: 0,
       maxStallRounds: 0,
       maxGoalRounds: 64,
+      maxVerifyFailures: 3,
       phase: 'running',
       armedAt: h.clock.t,
       verifyFailures: 0,
+      consecutiveVerifyFailures: 0,
       verifiedBy: null,
       lastVerify: null,
       pauseReason: null,
@@ -209,6 +211,7 @@ describe('acceptance gate', () => {
     expect((await runGate(h)).result).toEqual({ kind: 'allow' });
     const rec = h.governor.snapshot(h.agent).record!;
     expect(rec.verifyFailures).toBe(1);
+    expect(rec.consecutiveVerifyFailures).toBe(0);
     expect(rec.verifiedBy).toBe('gate');
     expect(rec.lastVerify?.verdict).toBe('pass');
     expect(h.shell.calls).toHaveLength(2);
@@ -934,5 +937,224 @@ describe('one-click pending mode', () => {
 
     Object.assign(h.agent, { status: 'idle' });
     expect(h.governor.setPending(h.agent, true).pending).toBe(true);
+  });
+});
+
+describe('consecutive acceptance-failure brake', () => {
+  it('pauses on the configured failure streak and resets the streak after a human resume', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 2 });
+    h.shell.replies.push(
+      { exitCode: 1, stderr: 'first broken test' },
+      { exitCode: 2, stdout: 'second broken test' },
+      { exitCode: 0, stdout: 'finally green' },
+    );
+
+    const first = await runGate(h);
+    expect(first.nextCalled).toBe(0);
+    expect(first.result.kind).toBe('deny');
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', verifyFailures: 1, consecutiveVerifyFailures: 1, verifiedBy: null,
+    });
+    expect(h.governor.snapshot(h.agent).liveGoal?.phase).toBe('active');
+
+    const second = await runGate(h);
+    expect(second.nextCalled).toBe(0);
+    expect(second.result).toMatchObject({
+      kind: 'deny',
+      info: { name: 'AstraVerifyError', code: 'ASTRA_VERIFY_FAILED' },
+    });
+    expect(second.result.reason).toContain('连续 2 次验收失败，达到上限 2 次');
+    expect(second.result.reason).toContain('自动暂停');
+    expect(second.result.reason).toContain('second broken test');
+
+    const paused = h.governor.snapshot(h.agent);
+    expect(paused.liveGoal?.phase).toBe('paused');
+    expect(paused.record).toMatchObject({
+      phase: 'paused',
+      pauseReason: { code: 'verify-failures', failures: 2, limit: 2 },
+      verifyFailures: 2,
+      consecutiveVerifyFailures: 2,
+      verifiedBy: null,
+    });
+    expect(paused.record?.lastVerify).toMatchObject({ exitCode: 2, verdict: 'fail', round: 0 });
+    expect(h.goals.calls.filter(c => c === 'pause')).toHaveLength(1);
+
+    h.clock.advance(1_000);
+    const resumed = await h.governor.resume(h.agent);
+    expect(resumed.record).toMatchObject({
+      phase: 'running',
+      armedAt: h.clock.t,
+      consecutiveVerifyFailures: 0,
+      verifyFailures: 2,
+    });
+    expect(resumed.record?.pauseReason).toBeNull();
+    expect(resumed.liveGoal).toMatchObject({ phase: 'active', activation: 'armed' });
+
+    const third = await runGate(h);
+    expect(third.nextCalled).toBe(1);
+    expect(third.result).toEqual({ kind: 'allow' });
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', verifyFailures: 2, consecutiveVerifyFailures: 0, verifiedBy: 'gate',
+    });
+  });
+
+  it('clears the provisional gate approval when the native complete update reports an error', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    h.shell.replies.push({ exitCode: 0, stdout: 'green' });
+
+    const passed = await runGate(h);
+    expect(passed.nextCalled).toBe(1);
+    expect(h.governor.snapshot(h.agent).record?.verifiedBy).toBe('gate');
+
+    h.governor.handleToolResult(
+      { name: 'update_goal', agent: h.agent },
+      { content: [{ type: 'text', text: 'Error: native complete failed' }], isError: true },
+    );
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', verifiedBy: null, consecutiveVerifyFailures: 0,
+    });
+
+    h.goals.complete(h.agent, { id: 'goal-1', revision: 1 });
+    h.governor.handleGoalChanged({
+      agent: h.agent,
+      change: { operation: 'complete', ref: { id: 'goal-1', revision: 2 } },
+    });
+    const finished = h.governor.snapshot(h.agent).record;
+    expect(finished).toMatchObject({ phase: 'complete-unverified', verifiedBy: null });
+  });
+
+  it('does not mislabel the native goal as verified when completion happened after the gate but without the gate flag', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h);
+    // Terminal update observed by goal events without a prior gate pass or human force-complete.
+    h.goals.complete(h.agent, { id: 'goal-1', revision: 1 });
+    h.governor.handleGoalChanged({
+      agent: h.agent,
+      change: { operation: 'complete', ref: { id: 'goal-1', revision: 2 } },
+    });
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'complete-unverified', verifiedBy: null,
+    });
+  });
+
+  it('a successful verification resets a one-failure streak before the limit is reached', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 2 });
+    h.shell.replies.push(
+      { exitCode: 1, stderr: 'flaky first' },
+      { exitCode: 0, stdout: 'ok now' },
+      { exitCode: 1, stderr: 'later regression' },
+    );
+    await runGate(h);
+    expect(h.governor.snapshot(h.agent).record?.consecutiveVerifyFailures).toBe(1);
+    const passed = await runGate(h);
+    expect(passed.nextCalled).toBe(1);
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', consecutiveVerifyFailures: 0, verifyFailures: 1,
+    });
+    await runGate(h);
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', consecutiveVerifyFailures: 1, verifyFailures: 2,
+    });
+  });
+
+  it('zero disables automatic pausing while still reporting failed verifications', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 0 });
+    h.shell.replies.push(
+      { exitCode: 1, stderr: 'bad one' },
+      { exitCode: 1, stderr: 'bad two' },
+      { exitCode: 1, stderr: 'bad three' },
+    );
+    for (let i = 0; i < 3; i += 1) {
+      const outcome = await runGate(h);
+      expect(outcome.nextCalled).toBe(0);
+      expect(outcome.result.kind).toBe('deny');
+      expect(outcome.result.reason).toContain('目标仍保持 active');
+    }
+    const snap = h.governor.snapshot(h.agent);
+    expect(snap.liveGoal?.phase).toBe('active');
+    expect(snap.record).toMatchObject({
+      phase: 'running', maxVerifyFailures: 0, verifyFailures: 3,
+      consecutiveVerifyFailures: 3, pauseReason: null,
+    });
+    expect(h.goals.calls.filter(c => c === 'pause')).toHaveLength(0);
+  });
+
+  it('keeps the goal running when the automatic pause itself fails or times out the gate', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 1, maxWallMinutes: 1 });
+    h.governor.setConfig({}); // keep config path exercised
+    h.shell.replies.push({ exitCode: 1, stderr: 'still broken' });
+    h.goals.failNext('pause', 'native pause unavailable');
+    const outcome = await runGate(h);
+    expect(outcome.nextCalled).toBe(0);
+    expect(outcome.result.kind).toBe('deny');
+    expect(outcome.result.reason).toContain('still broken');
+    expect(h.governor.snapshot(h.agent).liveGoal?.phase).toBe('active');
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', pauseReason: null, consecutiveVerifyFailures: 1,
+    });
+  });
+
+  it('does not double-pause or lose the failed-attempt count when native pause resolves after another closer', async () => {
+    const h = setup();
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 1 });
+    h.shell.replies.push({ exitCode: 1, stderr: 'needs repair' });
+    await runGate(h);
+    expect(h.governor.snapshot(h.agent).record?.phase).toBe('paused');
+    // A duplicate native pause observation must not fire a second pause or reset the audit trail.
+    expect(h.goals.calls.filter(c => c === 'pause')).toHaveLength(1);
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'paused', verifyFailures: 1, consecutiveVerifyFailures: 1,
+      pauseReason: { code: 'verify-failures', failures: 1, limit: 1 },
+    });
+  });
+
+  it('runs acceptance under the calling session sandbox policy rather than the deployment default', async () => {
+    const agent = makeAgent();
+    const policy = { mode: 'danger-full-access', workspaceRoot: 'C:/repo', sessionId: SID };
+    const calls: unknown[] = [];
+    const h = setup({
+      agent,
+      sandboxPolicy: (who) => {
+        calls.push(who);
+        return policy;
+      },
+    });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 0 });
+    h.shell.replies.push({ exitCode: 0, stdout: 'ok' });
+    const outcome = await runGate(h);
+    expect(outcome.nextCalled).toBe(1);
+    expect(calls).toEqual([agent]);
+    expect(h.shell.calls[0]?.sandboxPolicy).toEqual(policy);
+  });
+
+  it('reports a sandbox-policy resolution failure as a failed verification without spawning a shell', async () => {
+    const h = setup({
+      sandboxPolicy: () => {
+        throw new Error('sandbox policy unavailable');
+      },
+    });
+    cleanups.push(() => h.governor.dispose());
+    await arm(h, { maxVerifyFailures: 0 });
+    const outcome = await runGate(h);
+    expect(outcome.nextCalled).toBe(0);
+    expect(outcome.result.kind).toBe('deny');
+    expect(outcome.result.reason).toContain('验收无法执行：sandbox policy unavailable');
+    expect(h.shell.calls).toHaveLength(0);
+    expect(h.governor.snapshot(h.agent).record).toMatchObject({
+      phase: 'running', verifyFailures: 1, consecutiveVerifyFailures: 1,
+    });
   });
 });

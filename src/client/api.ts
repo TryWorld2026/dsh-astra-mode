@@ -50,6 +50,7 @@ export interface ArmRequest {
   maxWallMinutes?: number;
   maxStallRounds?: number;
   maxGoalRounds?: number;
+  maxVerifyFailures?: number;
 }
 
 export const armGoal = (body: ArmRequest) => request<StateSnapshot>('POST', '/arm', body);

@@ -211,6 +211,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
             maxWallMinutes: body.maxWallMinutes as number | undefined,
             maxStallRounds: body.maxStallRounds as number | undefined,
             maxGoalRounds: body.maxGoalRounds as number | undefined,
+            maxVerifyFailures: body.maxVerifyFailures as number | undefined,
           });
           ok(res, snapshot);
           return;

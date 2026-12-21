@@ -8,7 +8,7 @@ import type { ManagedGoalRecord } from '../../src/shared/types.ts';
 
 function sampleRecord(sid = 'session-1'): ManagedGoalRecord {
   return {
-    schema: 1,
+    schema: 2,
     sessionId: sid,
     goalId: 'goal-1',
     objective: 'ship it',
@@ -16,6 +16,7 @@ function sampleRecord(sid = 'session-1'): ManagedGoalRecord {
     maxWallMinutes: 90,
     maxStallRounds: 3,
     maxGoalRounds: 64,
+    maxVerifyFailures: 3,
     phase: 'running',
     armedAt: 1_700_000_000_000,
     createdAt: 1_700_000_000_000,
@@ -24,6 +25,7 @@ function sampleRecord(sid = 'session-1'): ManagedGoalRecord {
     progress: { round: 2, hadProgressThisRound: false, stallRounds: 1 },
     lastVerify: { at: 1_700_000_000_000, round: 2, exitCode: 1, timedOut: false, aborted: false, durationMs: 12, tail: 'boom', verdict: 'fail' },
     verifyFailures: 1,
+    consecutiveVerifyFailures: 1,
     verifiedBy: null,
   };
 }
@@ -85,7 +87,7 @@ describe('FileStore', () => {
     const store = new FileStore(dir, () => 777);
     mkdirSync(join(dir, 'records'), { recursive: true });
     const path = join(dir, 'records', 'session-9.json');
-    writeFileSync(path, JSON.stringify({ schema: 1, sessionId: 'session-9', goalId: '' }), 'utf8');
+    writeFileSync(path, JSON.stringify({ schema: 2, sessionId: 'session-9', goalId: '' }), 'utf8');
     expect(store.readRecord('session-9')).toBeNull();
     expect(existsSync(path)).toBe(false);
     expect(readdirSync(join(dir, 'records')).some(n => n.startsWith('session-9.json.corrupt-'))).toBe(true);
@@ -93,9 +95,33 @@ describe('FileStore', () => {
 
   it('treats version-mismatched records as corrupt', () => {
     const store = new FileStore(dir, () => 888);
-    const rec = { ...sampleRecord(), schema: 2 } as unknown as ManagedGoalRecord;
+    const rec = { ...sampleRecord(), schema: 3 } as unknown as ManagedGoalRecord;
     store.writeRecord(rec);
     expect(store.readRecord('session-1')).toBeNull();
+  });
+
+  it('migrates schema 1 records atomically and preserves the old failure total', () => {
+    const store = new FileStore(dir);
+    store.writeConfig(normalizeConfig({ defaultMaxVerifyFailures: 2 }));
+    const legacy = sampleRecord() as any;
+    delete legacy.maxVerifyFailures;
+    delete legacy.consecutiveVerifyFailures;
+    legacy.schema = 1;
+    mkdirSync(join(dir, 'records'), { recursive: true });
+    writeFileSync(join(dir, 'records', 'session-1.json'), JSON.stringify(legacy), 'utf8');
+
+    const loaded = store.readRecord('session-1');
+    expect(loaded).toMatchObject({
+      schema: 2,
+      goalId: 'goal-1',
+      verifyFailures: 1,
+      consecutiveVerifyFailures: 0,
+      maxVerifyFailures: 2,
+    });
+    const persisted = JSON.parse(readFileSync(join(dir, 'records', 'session-1.json'), 'utf8'));
+    expect(persisted).toMatchObject({ schema: 2, maxVerifyFailures: 2, consecutiveVerifyFailures: 0 });
+    expect(readdirSync(join(dir, 'records')).some(name => name.includes('.corrupt-'))).toBe(false);
+    expect(readdirSync(join(dir, 'records')).some(name => name.endsWith('.tmp'))).toBe(false);
   });
 
   it('writes atomically leaving no temp files behind', () => {

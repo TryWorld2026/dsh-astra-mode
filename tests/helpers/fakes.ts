@@ -214,6 +214,7 @@ export function setup(overrides: {
   clock?: FakeClock;
   shell?: FakeShell | undefined;
   workdir?: string;
+  sandboxPolicy?: (agent: unknown) => unknown;
   onWarn?: (message: string) => void;
   agent?: ReturnType<typeof makeAgent>;
 } = {}): Harness {
@@ -227,6 +228,7 @@ export function setup(overrides: {
     store: store as StoreLike,
     shell: () => shell,
     workdir: () => overrides.workdir ?? 'C:/repo',
+    ...(overrides.sandboxPolicy ? { sandboxPolicy: overrides.sandboxPolicy } : {}),
     now: clock.now,
     logger: { warn: overrides.onWarn ?? (() => {}) },
   };

@@ -16,17 +16,19 @@ describe('normalizeConfig', () => {
   });
 
   it('clamps numeric fields into their legal ranges', () => {
-    const low = normalizeConfig({ defaultMaxWallMinutes: -5, defaultMaxStallRounds: -1, defaultMaxGoalRounds: 0, verifyTimeoutMs: 10, verifyOutputTailChars: 1 });
+    const low = normalizeConfig({ defaultMaxWallMinutes: -5, defaultMaxStallRounds: -1, defaultMaxGoalRounds: 0, defaultMaxVerifyFailures: -2, verifyTimeoutMs: 10, verifyOutputTailChars: 1 });
     expect(low.defaultMaxWallMinutes).toBe(0);
     expect(low.defaultMaxStallRounds).toBe(0);
     expect(low.defaultMaxGoalRounds).toBe(1);
+    expect(low.defaultMaxVerifyFailures).toBe(0);
     expect(low.verifyTimeoutMs).toBe(5_000);
     expect(low.verifyOutputTailChars).toBe(200);
 
-    const high = normalizeConfig({ defaultMaxWallMinutes: 99_999, defaultMaxStallRounds: 500, defaultMaxGoalRounds: 10_000, verifyTimeoutMs: 99_999_999, verifyOutputTailChars: 1_000_000 });
+    const high = normalizeConfig({ defaultMaxWallMinutes: 99_999, defaultMaxStallRounds: 500, defaultMaxGoalRounds: 10_000, defaultMaxVerifyFailures: 999, verifyTimeoutMs: 99_999_999, verifyOutputTailChars: 1_000_000 });
     expect(high.defaultMaxWallMinutes).toBe(1_440);
     expect(high.defaultMaxStallRounds).toBe(50);
     expect(high.defaultMaxGoalRounds).toBe(256);
+    expect(high.defaultMaxVerifyFailures).toBe(20);
     expect(high.verifyTimeoutMs).toBe(3_600_000);
     expect(high.verifyOutputTailChars).toBe(20_000);
   });
@@ -58,12 +60,14 @@ describe('applyConfigPatch', () => {
       defaultMaxWallMinutes: 15,
       defaultMaxGoalRounds: 999,
       maxWallMinutesCeil: 5,
+      maxVerifyFailuresCeil: 1,
       verifyTimeoutCeilMs: 1,
       unknown: true,
     });
     expect(next.defaultMaxWallMinutes).toBe(15);
     expect(next.defaultMaxGoalRounds).toBe(256);
     expect(next.maxWallMinutesCeil).toBe(DEFAULT_CONFIG.maxWallMinutesCeil);
+    expect(next.maxVerifyFailuresCeil).toBe(20);
     expect(next.verifyTimeoutCeilMs).toBe(DEFAULT_CONFIG.verifyTimeoutCeilMs);
     expect('unknown' in next).toBe(false);
   });
@@ -92,6 +96,7 @@ describe('normalizeArm', () => {
       maxWallMinutes: 90,
       maxStallRounds: 3,
       maxGoalRounds: 64,
+      maxVerifyFailures: 3,
     });
   });
 
@@ -118,13 +123,15 @@ describe('normalizeArm', () => {
   });
 
   it('clamps per-goal brakes', () => {
-    const zero = normalizeArm({ objective: 'x', maxWallMinutes: -1, maxStallRounds: -3, maxGoalRounds: 0 } as never, DEFAULT_CONFIG);
+    const zero = normalizeArm({ objective: 'x', maxWallMinutes: -1, maxStallRounds: -3, maxGoalRounds: 0, maxVerifyFailures: -4 } as never, DEFAULT_CONFIG);
     expect(zero.maxWallMinutes).toBe(0);
     expect(zero.maxStallRounds).toBe(0);
     expect(zero.maxGoalRounds).toBe(1);
-    const high = normalizeArm({ objective: 'x', maxWallMinutes: 5_000, maxStallRounds: 5_000, maxGoalRounds: 5_000 } as never, DEFAULT_CONFIG);
+    expect(zero.maxVerifyFailures).toBe(0);
+    const high = normalizeArm({ objective: 'x', maxWallMinutes: 5_000, maxStallRounds: 5_000, maxGoalRounds: 5_000, maxVerifyFailures: 5_000 } as never, DEFAULT_CONFIG);
     expect(high.maxWallMinutes).toBe(1_440);
     expect(high.maxStallRounds).toBe(50);
     expect(high.maxGoalRounds).toBe(256);
+    expect(high.maxVerifyFailures).toBe(20);
   });
 });

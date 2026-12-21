@@ -37,12 +37,14 @@ describe('AstraSettings', () => {
     await renderLoaded();
     expect((screen.getByLabelText('默认连续无进展轮数（0 关闭）') as HTMLInputElement).value).toBe('3');
     expect((screen.getByLabelText('默认最大轮数') as HTMLInputElement).value).toBe('64');
+    expect((screen.getByLabelText('默认连续验收失败上限（0 关闭）') as HTMLInputElement).value).toBe('3');
     expect((screen.getByLabelText('默认验收超时（秒）') as HTMLInputElement).value).toBe('600');
     expect((screen.getByLabelText('默认验收命令（可选）') as HTMLInputElement).value).toBe('');
 
     fireEvent.change(screen.getByLabelText('默认墙钟上限（分钟 · 0 关闭）'), { target: { value: '45' } });
     fireEvent.change(screen.getByLabelText('默认连续无进展轮数（0 关闭）'), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText('默认最大轮数'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('默认连续验收失败上限（0 关闭）'), { target: { value: '2' } });
     fireEvent.change(screen.getByLabelText('默认验收超时（秒）'), { target: { value: '120' } });
     fireEvent.change(screen.getByLabelText('默认验收命令（可选）'), { target: { value: 'pnpm test' } });
     fireEvent.change(screen.getByLabelText('算作“有进展”的写工具'), { target: { value: 'write, edit，bash  write' } });
@@ -50,7 +52,7 @@ describe('AstraSettings', () => {
 
     const savedConfig = {
       ...DEFAULT_CONFIG,
-      defaultMaxWallMinutes: 45, defaultMaxStallRounds: 5, defaultMaxGoalRounds: 10,
+      defaultMaxWallMinutes: 45, defaultMaxStallRounds: 5, defaultMaxGoalRounds: 10, defaultMaxVerifyFailures: 2,
       defaultVerifyCommand: 'pnpm test',
       verifyTimeoutMs: 120_000, progressTools: ['write', 'edit', 'bash'], promptHint: false,
     };
@@ -62,6 +64,7 @@ describe('AstraSettings', () => {
       defaultMaxWallMinutes: 45,
       defaultMaxStallRounds: 5,
       defaultMaxGoalRounds: 10,
+      defaultMaxVerifyFailures: 2,
       defaultVerifyCommand: 'pnpm test',
       verifyTimeoutMs: 120_000,
       progressTools: ['write', 'edit', 'bash'],

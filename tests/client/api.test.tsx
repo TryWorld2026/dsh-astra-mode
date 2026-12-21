@@ -33,15 +33,15 @@ class FakeEventSource {
 
 const SNAPSHOT: StateSnapshot = {
   sessionId: 's1',
-  version: '0.1.0',
+  version: '0.2.1',
   record: null,
   liveGoal: null,
   pending: false,
   config: {
-    defaultMaxWallMinutes: 90, defaultMaxStallRounds: 3, defaultMaxGoalRounds: 64, defaultVerifyCommand: '',
+    defaultMaxWallMinutes: 90, defaultMaxStallRounds: 3, defaultMaxGoalRounds: 64, defaultMaxVerifyFailures: 3, defaultVerifyCommand: '',
     verifyTimeoutMs: 600_000,
     verifyOutputTailChars: 2_000, progressTools: ['write'], promptHint: true,
-    maxWallMinutesCeil: 1_440, maxStallRoundsCeil: 50, maxGoalRoundsCeil: 256, verifyTimeoutCeilMs: 3_600_000,
+    maxWallMinutesCeil: 1_440, maxStallRoundsCeil: 50, maxGoalRoundsCeil: 256, maxVerifyFailuresCeil: 20, verifyTimeoutCeilMs: 3_600_000,
   },
 };
 

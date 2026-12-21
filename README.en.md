@@ -41,7 +41,7 @@ dsh plugin --profile web add dsh-astra-mode
 
 # Web/CLI profile: from a local tarball (offline/development)
 npm pack
-dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
+dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
 
 # DSH Desktop: open Plugins → Add plugin, enter dsh-astra-mode, a Git repo URL or a local path,
 # then enable and restart. The desktop profile is owned by Electron; do not use the plugin CLI on it.
@@ -49,7 +49,7 @@ dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
 
 GitHub repository: <https://github.com/TryWorld2026/dsh-astra-mode> (for Git installs, the `npm install` `prepare` script builds `dist`).
 
-Restart the profile afterwards. On an isolated DSH 0.3.0-rc.4 web profile, `scripts/mock-llm.mjs` drove the full failure/brake path: first acceptance failure denied, three stalled rounds paused the goal, a human resumed it, and the retry passed verification. On desktop DSH 0.3.0-rc.4, a real model was driven through the one-click flow: clicking ∞ only entered pending (no panel), sending an ordinary composer task auto-created a native goal, the model edited the file and called `update_goal(complete)`, the gate actually ran the acceptance command (exit 0, 652 ms), and the UI showed **done · verified** with the output tail.
+Restart the profile afterwards. On an isolated DSH 0.3.0-rc.4 web profile, `scripts/mock-llm.mjs` drove the full failure/brake path: first acceptance failure denied, three stalled rounds paused the goal, a human resumed it, and the retry passed verification. On desktop DSH 0.3.0-rc.4, a real model was driven through the one-click flow (0.1.0 run): clicking ∞ only entered pending (no panel), sending an ordinary composer task auto-created a native goal, the model edited the file and called `update_goal(complete)`, the gate actually ran the acceptance command (exit 0, 652 ms), and the UI showed **done · verified** with the output tail. Version 0.2.1 repeated the real-model check through consecutive-failure auto-pause, human Resume, a denied retry and a final passing verification (see CHANGELOG).
 
 The switch is a compact segmented control in the bottom composer toolbar (`conversation.input.left`, beside `Full access` and `+`): the **∞ main button** toggles one-click pending and opens the status panel; the **⌄ Advanced options** chevron opens the full form or the completed record. The main button is colour-coded by state (grey = off, terracotta pulse = running, amber = paused/unverified, green = verified, red = blocked). Colours use `light-dark()` against the host-provided `color-scheme` rather than the OS preference, so it follows the active Claude or DSH theme. The panel aligns with the control's left edge and stays over the conversation column.
 
@@ -69,7 +69,7 @@ Pending details: it can only be switched on while the agent is idle. When the ne
 ### Acceptance gate
 
 - Fires on the `tools/pre-execute` hook when `exec.name === 'update_goal'`, `action === 'complete'`, the session has a managed running goal, and an acceptance command is set.
-- Runs the command through DSH's shell service in the session working directory, default timeout 600 s with `onExpiry: 'kill'`; keeps the last 2000 characters of output.
+- Runs the command through DSH's shell service in the session working directory, default timeout 600 s with `onExpiry: 'kill'`; keeps the last 2000 characters of output. The command inherits the originating session's sandbox policy (a Full access session can write the workspace), matching the model's own tools; a read-only session keeps its acceptance read-only, so use read-only checks there or run in a session with write access.
 - Pass requires a normal shell result with `exitCode === 0`, not timed out, not aborted. Pass records `verifiedBy = gate`, allows completion, and the state reads **Done · verified**.
 - Failure **denies** that `complete` call. The model gets a tool error carrying exit code / timeout / abort and the output tail; the goal stays active and the official loop continues. A verification run (pass or fail) resets the stall counter so a fresh error is not immediately braked.
 - Missing shell service or an unrunnable command is a failure, never a silent pass.
@@ -80,6 +80,7 @@ Pending details: it can only be switched on while the agent is idle. When the ne
 
 - **Wall clock** starts when the goal is armed (created or resumed) and calls the official `pause` on expiry. Resume restarts the clock. After a DSH restart native goals start disarmed, so the timer stays dormant.
 - **Stall**: at the start of each goal round the previous round is scored. Any successful call to a progress write tool (default `write`, `edit`, `apply_patch`, `str_replace_editor`) clears the counter; otherwise it increments. Reaching the limit calls the official `pause`. A successful/failed verification run resets it.
+- **Consecutive acceptance failures**: after N failed verification runs in a row (non-zero exit, timeout, abort or missing shell all count), the plugin calls the official `pause` and records the reason as `verify-failures`. Default cap 3; set 0 to keep reporting failures without pausing. A passing verification resets the streak; a human Resume resets it too, while the cumulative failure total stays visible. Each failed attempt is still counted once, so a paused goal cannot spin the model indefinitely.
 - Stall detection is a heuristic: it counts write-tool successes, does not inspect diffs, and does not treat shell side effects as progress. Read-only research goals or goals that only edit through scripts may be paused by mistake; raise the limit, change the tool list, or set 0. The wall clock is a hard limit.
 - No token or cost budget in this version.
 
@@ -95,20 +96,20 @@ Pending details: it can only be switched on while the agent is idle. When the ne
 Defaults live under **Settings → Astra Persistent Mode**. Backend API is mounted at `/api/plugins/astra-mode` (requires the DSH Web session):
 
 - `GET /state?sessionId=…`, `GET|POST /config`
-- `POST /arm` — `{sessionId, objective, verifyCommand?, maxWallMinutes?, maxStallRounds?, maxGoalRounds?, verifyTimeoutMs?}`
+- `POST /arm` — `{sessionId, objective, verifyCommand?, maxWallMinutes?, maxStallRounds?, maxGoalRounds?, maxVerifyFailures?, verifyTimeoutMs?}`
 - `POST /pending` — `{sessionId, enabled: true|false}` arms/cancels one-click mode for the next user message
 - `POST /pause` · `POST /resume` · `POST /clear` — `{sessionId}`
 - `POST /force-complete` — `{sessionId, confirm: true}`
 - `GET /events?sessionId=…` — SSE state snapshots (25 s heartbeat)
 
-Config keys and defaults: `maxWallMinutesCeil` 1440, `maxStallRoundsCeil` 50, `maxGoalRoundsCeil` 256, `verifyTimeoutCeilMs` 3600000, `defaultMaxWallMinutes` 90, `defaultMaxStallRounds` 3, `defaultMaxGoalRounds` 64, `defaultVerifyCommand` `""`, `verifyTimeoutMs` 600000, `verifyOutputTailChars` 2000, `progressTools` `[write, edit, apply_patch, str_replace_editor]`, `promptHint` true.
+Config keys and defaults: `maxWallMinutesCeil` 1440, `maxStallRoundsCeil` 50, `maxGoalRoundsCeil` 256, `maxVerifyFailuresCeil` 20, `verifyTimeoutCeilMs` 3600000, `defaultMaxWallMinutes` 90, `defaultMaxStallRounds` 3, `defaultMaxGoalRounds` 64, `defaultMaxVerifyFailures` 3, `defaultVerifyCommand` `""`, `verifyTimeoutMs` 600000, `verifyOutputTailChars` 2000, `progressTools` `[write, edit, apply_patch, str_replace_editor]`, `promptHint` true.
 
 ## Development
 
 ```bash
 npm install
 npm run typecheck
-npm test        # 8 files, 107 tests
+npm test        # 8 files, 118 tests
 npm run build   # host ESM + client CJS (window.__ModuleLoader__)
 ```
 

@@ -148,17 +148,17 @@ describe('HTTP bridge: state, validation and routing', () => {
     res = await call(ctx, '/state?sessionId=session-1');
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.1.0', record: null, liveGoal: null });
+    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.2.1', record: null, liveGoal: null });
     expect(res.body.data.config.defaultMaxWallMinutes).toBe(90);
 
     res = await post(ctx, '/arm', { sessionId: SID, objective: '  ', verifyCommand: 'npm test' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION');
 
-    res = await post(ctx, '/arm', { sessionId: SID, objective: 'ship it', verifyCommand: 'npm test', maxWallMinutes: 5, maxStallRounds: 2, maxGoalRounds: 12 });
+    res = await post(ctx, '/arm', { sessionId: SID, objective: 'ship it', verifyCommand: 'npm test', maxWallMinutes: 5, maxStallRounds: 2, maxGoalRounds: 12, maxVerifyFailures: 4 });
     expect(res.status).toBe(200);
     expect(res.body.data.record).toMatchObject({
-      goalId: 'goal-1', phase: 'running', objective: 'ship it', maxWallMinutes: 5, maxStallRounds: 2, maxGoalRounds: 12,
+      goalId: 'goal-1', phase: 'running', objective: 'ship it', maxWallMinutes: 5, maxStallRounds: 2, maxGoalRounds: 12, maxVerifyFailures: 4,
       verify: { command: 'npm test', timeoutMs: 600_000 },
     });
     expect(res.body.data.liveGoal).toMatchObject({ phase: 'active', activation: 'armed' });
@@ -235,11 +235,11 @@ describe('HTTP bridge: state, validation and routing', () => {
     const ctx = await start();
     let res = await call(ctx, '/config');
     expect(res.status).toBe(200);
-    expect(res.body.data.config).toMatchObject({ defaultMaxWallMinutes: 90, defaultMaxStallRounds: 3, defaultMaxGoalRounds: 64, verifyTimeoutMs: 600_000 });
+    expect(res.body.data.config).toMatchObject({ defaultMaxWallMinutes: 90, defaultMaxStallRounds: 3, defaultMaxGoalRounds: 64, defaultMaxVerifyFailures: 3, verifyTimeoutMs: 600_000 });
 
-    res = await post(ctx, '/config', { patch: { defaultMaxWallMinutes: 42, defaultMaxStallRounds: 9, progressTools: ['write', 'edit', ''], promptHint: false } });
+    res = await post(ctx, '/config', { patch: { defaultMaxWallMinutes: 42, defaultMaxStallRounds: 9, defaultMaxVerifyFailures: 6, progressTools: ['write', 'edit', ''], promptHint: false } });
     expect(res.status).toBe(200);
-    expect(res.body.data.config).toMatchObject({ defaultMaxWallMinutes: 42, defaultMaxStallRounds: 9, progressTools: ['write', 'edit'], promptHint: false, verifyTimeoutMs: 600_000 });
+    expect(res.body.data.config).toMatchObject({ defaultMaxWallMinutes: 42, defaultMaxStallRounds: 9, defaultMaxVerifyFailures: 6, progressTools: ['write', 'edit'], promptHint: false, verifyTimeoutMs: 600_000 });
 
     res = await post(ctx, '/config', { patch: 'garbage' });
     expect(res.status).toBe(200);

@@ -41,6 +41,7 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'field.maxWall': { zh: '墙钟上限（分钟 · 0 关闭）', en: 'Wall-clock limit (min · 0 = off)' },
   'field.maxStall': { zh: '连续无进展轮数（0 关闭）', en: 'Stalled rounds in a row (0 = off)' },
   'field.maxRounds': { zh: '最大轮数', en: 'Max goal rounds' },
+  'field.maxVerifyFailures': { zh: '连续验收失败上限（0 关闭）', en: 'Failed acceptances in a row (0 = off)' },
   'field.verifyTimeout': { zh: '验收超时（秒）', en: 'Acceptance timeout (s)' },
   'advanced.hide': { zh: '收起高级设置', en: 'Hide advanced settings' },
   'advanced.show': { zh: '高级设置', en: 'Advanced settings' },
@@ -61,6 +62,7 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'label.lastVerify': { zh: '上次验收', en: 'Last verification' },
   'label.noVerify': { zh: '尚未运行过验收', en: 'No verification has run yet' },
   'label.failCount': { zh: '累计验收失败 {n} 次', en: '{n} failed verification(s) so far' },
+  'label.verifyStreak': { zh: '当前连续验收失败 {n} / {max} 次', en: '{n} / {max} acceptance failures in a row' },
   'label.rounds': { zh: '目标轮次 {n} / {max}', en: 'Goal rounds {n} / {max}' },
   'label.noVerifySet': { zh: '验收闸门：未配置（仅续跑 + 刹车）', en: 'Gate: not configured (continuation + brakes only)' },
   'label.verifySet': { zh: '验收闸门：退出码 0 才放行“完成”', en: 'Gate: “complete” is accepted only after exit code 0' },
@@ -72,6 +74,10 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'pause.stall': {
     zh: '连续 {stallRounds} 轮没有修改任何文件，疑似原地打转，已自动暂停。',
     en: '{stallRounds} goal rounds in a row changed no files — looks stuck, so it paused itself.',
+  },
+  'pause.verify-failures': {
+    zh: '连续 {failures} 次验收未通过（上限 {limit} 次），已自动暂停。点“继续”会清零计数；修好后再让模型继续。',
+    en: 'Acceptance failed {failures} times in a row (limit {limit}), so it paused itself. “Resume” resets the streak; make real fixes before continuing.',
   },
   'pause.user': { zh: '你手动暂停了目标。', en: 'You paused the goal.' },
   'pause.host': {
@@ -123,6 +129,7 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'settings.defaultWall': { zh: '默认墙钟上限（分钟 · 0 关闭）', en: 'Default wall-clock limit (min · 0 = off)' },
   'settings.defaultStall': { zh: '默认连续无进展轮数（0 关闭）', en: 'Default stalled rounds in a row (0 = off)' },
   'settings.defaultRounds': { zh: '默认最大轮数', en: 'Default max goal rounds' },
+  'settings.defaultVerifyFailures': { zh: '默认连续验收失败上限（0 关闭）', en: 'Default failed acceptances in a row (0 = off)' },
   'settings.verifyTimeout': { zh: '默认验收超时（秒）', en: 'Default acceptance timeout (s)' },
   'settings.progressTools': { zh: '算作“有进展”的写工具', en: 'Write tools that count as progress' },
   'settings.hint.progressTools': { zh: '逗号或换行分隔的官方工具名。它们成功执行即视为本轮有进展。', en: 'Official tool names separated by commas or new lines. A successful call marks the round as progress.' },

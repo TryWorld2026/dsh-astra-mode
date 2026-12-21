@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AstraConfig, ManagedGoalRecord } from '../shared/types.ts';
 import { RECORD_SCHEMA } from '../shared/types.ts';
-import { isRecord, normalizeConfig } from '../shared/defaults.ts';
+import { DEFAULT_CONFIG, isRecord, normalizeConfig } from '../shared/defaults.ts';
 
 export interface StoreLike {
   readConfig(): AstraConfig;
@@ -22,9 +22,8 @@ const PHASES = new Set([
   'blocked',
 ]);
 
-function isValidRecord(v: unknown, sessionId: string): v is ManagedGoalRecord {
+function hasValidRecordBase(v: unknown, sessionId: string): v is Record<string, any> {
   if (!isRecord(v)) return false;
-  if (v.schema !== RECORD_SCHEMA) return false;
   if (v.sessionId !== sessionId) return false;
   if (typeof v.goalId !== 'string' || v.goalId === '') return false;
   if (typeof v.objective !== 'string') return false;
@@ -41,6 +40,32 @@ function isValidRecord(v: unknown, sessionId: string): v is ManagedGoalRecord {
   if (v.pauseReason !== null && !isRecord(v.pauseReason)) return false;
   if (v.lastVerify !== null && !isRecord(v.lastVerify)) return false;
   return true;
+}
+
+function isValidRecord(v: unknown, sessionId: string): v is ManagedGoalRecord {
+  if (!hasValidRecordBase(v, sessionId)) return false;
+  return v.schema === RECORD_SCHEMA
+    && typeof v.maxVerifyFailures === 'number'
+    && typeof v.consecutiveVerifyFailures === 'number';
+}
+
+/**
+ * Upgrade a 0.1.x (schema 1) record in place of the old file format.
+ * Existing failures remain visible in `verifyFailures`; only the new streak starts at zero.
+ */
+function upgradeRecord(v: unknown, sessionId: string, defaultMaxVerifyFailures: number): ManagedGoalRecord | null {
+  if (!hasValidRecordBase(v, sessionId)) return null;
+  if (v.schema === RECORD_SCHEMA) return isValidRecord(v, sessionId) ? v : null;
+  if (v.schema === 1) {
+    const legacy = v as Omit<ManagedGoalRecord, 'schema' | 'maxVerifyFailures' | 'consecutiveVerifyFailures'>;
+    return {
+      ...legacy,
+      schema: RECORD_SCHEMA,
+      maxVerifyFailures: defaultMaxVerifyFailures,
+      consecutiveVerifyFailures: 0,
+    };
+  }
+  return null;
 }
 
 /**
@@ -107,11 +132,22 @@ export class FileStore implements StoreLike {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.quarantine(path);
       return null;
     }
-    if (!isValidRecord(parsed, sessionId)) {
+    const maxVerifyFailures = parsed && isRecord(parsed) && parsed.schema === 1
+      ? this.readConfig().defaultMaxVerifyFailures
+      : DEFAULT_CONFIG.defaultMaxVerifyFailures;
+    const upgraded = upgradeRecord(parsed, sessionId, maxVerifyFailures);
+    if (!upgraded) {
       this.quarantine(path);
       return null;
     }
-    return parsed;
+    if (upgraded !== parsed) {
+      try {
+        this.atomicWrite(path, JSON.stringify(upgraded, null, 2));
+      } catch {
+        /* The migrated record is still usable in memory; retry persistence on the next write. */
+      }
+    }
+    return upgraded;
   }
 
   writeRecord(record: ManagedGoalRecord): void {

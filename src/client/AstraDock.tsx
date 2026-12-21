@@ -27,6 +27,7 @@ interface ArmForm {
   maxWallMinutes: string;
   maxStallRounds: string;
   maxGoalRounds: string;
+  maxVerifyFailures: string;
   verifyTimeoutSec: string;
 }
 
@@ -37,6 +38,7 @@ function formFromConfig(config: AstraConfig): ArmForm {
     maxWallMinutes: String(config.defaultMaxWallMinutes),
     maxStallRounds: String(config.defaultMaxStallRounds),
     maxGoalRounds: String(config.defaultMaxGoalRounds),
+    maxVerifyFailures: String(config.defaultMaxVerifyFailures),
     verifyTimeoutSec: String(Math.round(config.verifyTimeoutMs / 1000)),
   };
 }
@@ -64,6 +66,7 @@ function pauseText(locale: 'zh' | 'en', reason: PauseReason | null | undefined):
   return translate(locale, key, {
     minutes: reason.minutes ?? '',
     stallRounds: reason.stallRounds ?? '',
+    failures: reason.failures ?? '',
     limit: reason.limit ?? '',
   });
 }
@@ -241,6 +244,7 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
       maxWallMinutes: numberOf(form.maxWallMinutes),
       maxStallRounds: numberOf(form.maxStallRounds),
       maxGoalRounds: numberOf(form.maxGoalRounds),
+      maxVerifyFailures: numberOf(form.maxVerifyFailures),
     }));
     // If arming failed, the error is shown in the panel; if it succeeded the record view replaces the form.
   };
@@ -375,6 +379,10 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
                   <label htmlFor={`${ids}-timeout`}>{t('field.verifyTimeout')}</label>
                   <input id={`${ids}-timeout`} className="astra-input" type="number" min={5} max={Math.round(config.verifyTimeoutCeilMs / 1000)} value={form.verifyTimeoutSec} onChange={e => setForm({ ...form, verifyTimeoutSec: e.target.value })} />
                 </div>
+                <div className="astra-field">
+                  <label htmlFor={`${ids}-verify-failures`}>{t('field.maxVerifyFailures')}</label>
+                  <input id={`${ids}-verify-failures`} className="astra-input" type="number" min={0} max={config.maxVerifyFailuresCeil} value={form.maxVerifyFailures} onChange={e => setForm({ ...form, maxVerifyFailures: e.target.value })} />
+                </div>
               </div>
             </div>
           ) : null}
@@ -440,6 +448,7 @@ export function AstraDock({ sessionId }: { sessionId: string }) {
             <div className="astra-k">{t('label.lastVerify')}</div>
             {rec.lastVerify ? renderVerifyCard(rec.lastVerify) : <div className="astra-note">{t('label.noVerify')}</div>}
             {rec.verifyFailures > 0 ? <p className="astra-hint">{t('label.failCount', { n: rec.verifyFailures })}</p> : null}
+            {rec.maxVerifyFailures > 0 && rec.consecutiveVerifyFailures > 0 ? <p className="astra-hint">{t('label.verifyStreak', { n: rec.consecutiveVerifyFailures, max: rec.maxVerifyFailures })}</p> : null}
           </div>
         ) : null}
 

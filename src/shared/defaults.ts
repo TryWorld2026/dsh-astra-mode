@@ -9,6 +9,7 @@ export const DEFAULT_CONFIG: AstraConfig = {
   defaultMaxWallMinutes: 90,
   defaultMaxStallRounds: 3,
   defaultMaxGoalRounds: 64,
+  defaultMaxVerifyFailures: 3,
   defaultVerifyCommand: '',
   verifyTimeoutMs: 600_000,
   verifyOutputTailChars: 2_000,
@@ -17,6 +18,7 @@ export const DEFAULT_CONFIG: AstraConfig = {
   maxWallMinutesCeil: 1_440,
   maxStallRoundsCeil: 50,
   maxGoalRoundsCeil: 256,
+  maxVerifyFailuresCeil: 20,
   verifyTimeoutCeilMs: 3_600_000,
 };
 
@@ -47,6 +49,7 @@ export function normalizeConfig(raw: unknown, base: AstraConfig = DEFAULT_CONFIG
     maxWallMinutesCeil: DEFAULT_CONFIG.maxWallMinutesCeil,
     maxStallRoundsCeil: DEFAULT_CONFIG.maxStallRoundsCeil,
     maxGoalRoundsCeil: DEFAULT_CONFIG.maxGoalRoundsCeil,
+    maxVerifyFailuresCeil: DEFAULT_CONFIG.maxVerifyFailuresCeil,
     verifyTimeoutCeilMs: DEFAULT_CONFIG.verifyTimeoutCeilMs,
   };
   const tools = Array.isArray(r.progressTools)
@@ -57,6 +60,7 @@ export function normalizeConfig(raw: unknown, base: AstraConfig = DEFAULT_CONFIG
     defaultMaxWallMinutes: clampInt(r.defaultMaxWallMinutes, base.defaultMaxWallMinutes, 0, ceilings.maxWallMinutesCeil),
     defaultMaxStallRounds: clampInt(r.defaultMaxStallRounds, base.defaultMaxStallRounds, 0, ceilings.maxStallRoundsCeil),
     defaultMaxGoalRounds: clampInt(r.defaultMaxGoalRounds, base.defaultMaxGoalRounds, 1, ceilings.maxGoalRoundsCeil),
+    defaultMaxVerifyFailures: clampInt(r.defaultMaxVerifyFailures, base.defaultMaxVerifyFailures, 0, ceilings.maxVerifyFailuresCeil),
     defaultVerifyCommand: normalizeDefaultVerifyCommand(r.defaultVerifyCommand, base.defaultVerifyCommand),
     verifyTimeoutMs: clampInt(r.verifyTimeoutMs, base.verifyTimeoutMs, VERIFY_MIN_TIMEOUT_MS, ceilings.verifyTimeoutCeilMs),
     verifyOutputTailChars: clampInt(r.verifyOutputTailChars, base.verifyOutputTailChars, TAIL_MIN_CHARS, TAIL_MAX_CHARS),
@@ -69,6 +73,7 @@ const EDITABLE_KEYS = [
   'defaultMaxWallMinutes',
   'defaultMaxStallRounds',
   'defaultMaxGoalRounds',
+  'defaultMaxVerifyFailures',
   'defaultVerifyCommand',
   'verifyTimeoutMs',
   'verifyOutputTailChars',
@@ -99,6 +104,7 @@ export interface NormalizedArm {
   maxWallMinutes: number;
   maxStallRounds: number;
   maxGoalRounds: number;
+  maxVerifyFailures: number;
 }
 
 export const OBJECTIVE_MAX_CHARS = 8_000;
@@ -127,5 +133,6 @@ export function normalizeArm(input: ArmInput, config: AstraConfig): NormalizedAr
     maxWallMinutes: clampInt(input.maxWallMinutes, config.defaultMaxWallMinutes, 0, config.maxWallMinutesCeil),
     maxStallRounds: clampInt(input.maxStallRounds, config.defaultMaxStallRounds, 0, config.maxStallRoundsCeil),
     maxGoalRounds: clampInt(input.maxGoalRounds, config.defaultMaxGoalRounds, 1, config.maxGoalRoundsCeil),
+    maxVerifyFailures: clampInt(input.maxVerifyFailures, config.defaultMaxVerifyFailures, 0, config.maxVerifyFailuresCeil),
   };
 }

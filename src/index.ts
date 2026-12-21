@@ -69,6 +69,11 @@ export function apply(ctx: any): void {
       const fromHeader = agent?.session?.header?.cwd;
       return typeof fromHeader === 'string' && fromHeader !== '' ? fromHeader : process.cwd();
     },
+    sandboxPolicy: (agent: any) => {
+      const policy = getService('sandboxPolicy');
+      if (!policy || typeof policy.resolve !== 'function') return undefined;
+      return policy.resolve({ session: agent?.session });
+    },
   });
 
   ctx.effect(() => () => governor.dispose(), 'astra-mode: governor');

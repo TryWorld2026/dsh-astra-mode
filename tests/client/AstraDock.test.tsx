@@ -40,7 +40,7 @@ const sse: {
 
 function record(overrides: Partial<ManagedGoalRecord> = {}): ManagedGoalRecord {
   return {
-    schema: 1,
+    schema: 2,
     sessionId: 's1',
     goalId: 'goal-1',
     objective: '修好所有失败的测试',
@@ -48,6 +48,7 @@ function record(overrides: Partial<ManagedGoalRecord> = {}): ManagedGoalRecord {
     maxWallMinutes: 90,
     maxStallRounds: 3,
     maxGoalRounds: 64,
+    maxVerifyFailures: 3,
     phase: 'running',
     armedAt: Date.now() - 5_000,
     createdAt: Date.now() - 5_000,
@@ -56,6 +57,7 @@ function record(overrides: Partial<ManagedGoalRecord> = {}): ManagedGoalRecord {
     progress: { round: 0, hadProgressThisRound: false, stallRounds: 0 },
     lastVerify: null,
     verifyFailures: 0,
+    consecutiveVerifyFailures: 0,
     verifiedBy: null,
     ...overrides,
   };
@@ -76,7 +78,7 @@ function live(overrides: Partial<LiveGoalSummary> = {}): LiveGoalSummary {
 }
 
 function snap(rec: ManagedGoalRecord | null, goal: LiveGoalSummary | null = null, config = DEFAULT_CONFIG, pending = false): StateSnapshot {
-  return { sessionId: 's1', version: '0.1.0', record: rec, liveGoal: goal, config, pending };
+  return { sessionId: 's1', version: '0.2.1', record: rec, liveGoal: goal, config, pending };
 }
 
 async function openDock(initial: StateSnapshot): Promise<HTMLButtonElement> {
@@ -128,6 +130,7 @@ describe('AstraDock', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /高级设置/ }));
     fireEvent.change(screen.getByLabelText('墙钟上限（分钟 · 0 关闭）'), { target: { value: '30' } });
+    fireEvent.change(screen.getByLabelText('连续验收失败上限（0 关闭）'), { target: { value: '4' } });
     fireEvent.click(start);
 
     await waitFor(() => expect(armGoalMock).toHaveBeenCalledTimes(1));
@@ -139,6 +142,7 @@ describe('AstraDock', () => {
       maxWallMinutes: 30,
       maxStallRounds: 3,
       maxGoalRounds: 64,
+      maxVerifyFailures: 4,
     });
 
     const dialog = screen.getByRole('dialog');
@@ -208,6 +212,27 @@ describe('AstraDock', () => {
     expect(dialog.querySelector('pre.astra-tail')?.textContent).toContain('AssertionError: expected 1 to be 2');
     expect(within(dialog).getByRole('button', { name: '继续' })).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: '暂停' })).toBeNull();
+  });
+
+  it('shows the consecutive failure streak and the automatic verify-failures pause', async () => {
+    const rec = record({
+      phase: 'paused',
+      pauseReason: { code: 'verify-failures', at: Date.now(), failures: 3, limit: 3 },
+      maxVerifyFailures: 3,
+      verifyFailures: 4,
+      consecutiveVerifyFailures: 3,
+      lastVerify: {
+        at: Date.now(), round: 7, exitCode: 1, timedOut: false, aborted: false, durationMs: 3200,
+        tail: 'FAIL tests/math.test.ts', verdict: 'fail',
+      },
+    });
+    await openDock(snap(rec, live({ phase: 'paused', activation: 'disarmed' })));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('连续 3 次验收未通过（上限 3 次），已自动暂停');
+    expect(dialog.textContent).toContain('当前连续验收失败 3 / 3 次');
+    expect(dialog.textContent).toContain('累计验收失败 4 次');
+    expect(within(dialog).getByText('已暂停')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: '继续' })).toBeTruthy();
   });
 
   it('shows a passing verification without a failure count', async () => {
