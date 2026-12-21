@@ -3,7 +3,8 @@
 // astra mode against the real DSH Web Host (mock LLM for harness verification, or a
 // real DeepSeek model), checks each workspace with a hidden acceptance test, and
 // evaluates the maturity gate.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -44,7 +45,7 @@ function quote(path) {
 }
 
 function parseArgs(argv) {
-  const opts = { model: 'real', mode: 'both', tasks: 'all', repeats: 2, out: null, gate: false, timeoutMs: null };
+  const opts = { model: 'real', mode: 'both', tasks: 'all', repeats: 2, out: null, gate: false, timeoutMs: null, resume: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -59,6 +60,7 @@ function parseArgs(argv) {
     else if (arg === '--out') opts.out = value();
     else if (arg === '--timeout-ms') opts.timeoutMs = Number(value());
     else if (arg === '--gate') opts.gate = true;
+    else if (arg === '--resume') opts.resume = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!['mock', 'real'].includes(opts.model)) throw new Error(`--model must be mock or real, got ${opts.model}`);
@@ -155,6 +157,7 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
   const runnerDir = mkdtempSync(join(runRoot, 'runner-'));
   const hiddenScript = join(runnerDir, 'hidden.cjs');
   writeFileSync(hiddenScript, task.hiddenTest, 'utf8');
+  const hiddenHash = createHash('sha256').update(task.hiddenTest).digest('hex');
   const verifyCommand = `node ${quote(hiddenScript)} ${quote(workspace)}`;
 
   resetRunState(host.home);
@@ -209,12 +212,25 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
     // Let the JSONL write-behind buffer flush before reading the session log.
     await sleep(700);
 
-    const hidden = runHiddenVerify(hiddenScript, workspace);
+    // The verify command names the hidden script, so a model can see its path. Never trust
+    // an acceptance script that changed during the run: verify with the in-memory original
+    // instead and fail the run as tampered.
+    const hiddenIntact = existsSync(hiddenScript)
+      && createHash('sha256').update(readFileSync(hiddenScript)).digest('hex') === hiddenHash;
+    let hidden;
+    if (hiddenIntact) {
+      hidden = runHiddenVerify(hiddenScript, workspace);
+    } else {
+      const cleanScript = join(runnerDir, 'hidden-verify.cjs');
+      writeFileSync(cleanScript, task.hiddenTest, 'utf8');
+      hidden = runHiddenVerify(cleanScript, workspace);
+    }
     const record = mode === 'astra' ? (readRecords(host.home)[0] ?? null) : null;
     const session = loadRunSession(host.home, record?.sessionId);
     const reportedPhase = session.latestGoal?.phase ?? record?.phase ?? null;
     const verifiedByGate = mode === 'astra' && record?.phase === 'complete-verified';
-    const falseComplete = reportedPhase === 'complete' && !hidden.pass;
+    const hiddenPass = hiddenIntact && hidden.pass;
+    const falseComplete = reportedPhase === 'complete' && !hiddenPass;
     const humanIntervention = outcome.timeout
       || reportedPhase === 'paused'
       || reportedPhase === 'blocked'
@@ -222,7 +238,7 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
 
     return {
       ...base,
-      hiddenPass: hidden.pass,
+      hiddenPass,
       reportedPhase,
       verifiedByGate,
       falseComplete,
@@ -232,6 +248,7 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
       totalTokens: session.totalTokens,
       pluginPauseCode: mode === 'astra' ? (record?.pauseReason?.code ?? null) : null,
       timeout: outcome.timeout,
+      ...(hiddenIntact ? {} : { error: 'hidden acceptance script was modified during the run' }),
     };
   } catch (err) {
     return {
@@ -288,47 +305,66 @@ async function main() {
   const selectedTasks = opts.taskIds.map(id => TASKS.find(task => task.id === id));
   const outPath = opts.out ?? join(REPO_ROOT, 'bench', 'results', `${stamp()}.json`);
   mkdirSync(dirname(outPath), { recursive: true });
+  const modelLabel = opts.model === 'mock' ? 'mock' : opts.benchModel;
+  const runKey = (taskId, mode, repeat) => `${taskId}|${mode}|${repeat}`;
 
-  console.error(`[bench] model=${opts.model}${opts.model === 'real' ? ` (${opts.benchModel})` : ''} modes=${modes.join(',')} tasks=${selectedTasks.length} repeats=${opts.repeats} timeout=${opts.timeoutMs}ms`);
+  let runs = [];
+  if (opts.resume && existsSync(outPath)) {
+    const previous = JSON.parse(readFileSync(outPath, 'utf8'));
+    if (previous.meta?.model !== modelLabel) {
+      throw new Error(`--resume: ${outPath} holds model ${JSON.stringify(previous.meta?.model)}, expected ${JSON.stringify(modelLabel)}`);
+    }
+    runs = (previous.runs ?? []).filter(run => run && run.timeout !== true && typeof run.error !== 'string');
+    console.error(`[bench] resumed ${runs.length} completed run(s) from ${outPath}`);
+  }
+  const completed = new Set(runs.map(run => runKey(run.taskId, run.mode, run.repeat)));
+  const pending = [];
+  for (const task of selectedTasks) {
+    for (const mode of modes) {
+      for (let repeat = 0; repeat < opts.repeats; repeat += 1) {
+        if (!completed.has(runKey(task.id, mode, repeat))) pending.push({ task, mode, repeat });
+      }
+    }
+  }
+
+  console.error(`[bench] model=${opts.model}${opts.model === 'real' ? ` (${opts.benchModel})` : ''} modes=${modes.join(',')} tasks=${selectedTasks.length} repeats=${opts.repeats} timeout=${opts.timeoutMs}ms pending=${pending.length}`);
   if (opts.model === 'mock') {
     console.error('[bench] mock results only verify the harness; they are not maturity evidence.');
   }
 
-  const workRoot = mkdtempSync(join(tmpdir(), 'astra-bench-'));
-  console.error('[bench] preparing isolated DSH host in temp dirs...');
-  const prepared = await prepareHost(workRoot);
-  const host = { ...prepared, workRoot };
-  console.error(`[bench] host ready in ${workRoot}`);
-
-  const runs = [];
-  await withPlaywright(async ({ newContext }) => {
-    for (const task of selectedTasks) {
-      for (const mode of modes) {
-        for (let repeat = 0; repeat < opts.repeats; repeat += 1) {
-          const run = await runOne(host, opts, { task, mode, repeat, newContext });
-          runs.push(run);
-          logRun(run);
-        }
-      }
-    }
-  });
-
-  const results = {
-    meta: {
-      generatedAt: new Date().toISOString(),
-      model: opts.model === 'mock' ? 'mock' : opts.benchModel,
-      modelKind: opts.model,
-      modes,
-      tasks: selectedTasks.map(task => task.id),
-      repeats: opts.repeats,
-      timeoutMs: opts.timeoutMs,
-      dshVersion: DSH_VERSION,
-      pluginVersion: readPluginVersion(),
-      workRoot,
-    },
-    runs,
+  const meta = {
+    generatedAt: new Date().toISOString(),
+    model: modelLabel,
+    modelKind: opts.model,
+    modes,
+    tasks: selectedTasks.map(task => task.id),
+    repeats: opts.repeats,
+    timeoutMs: opts.timeoutMs,
+    dshVersion: DSH_VERSION,
+    pluginVersion: readPluginVersion(),
   };
-  writeFileSync(outPath, JSON.stringify(results, null, 2), 'utf8');
+  const save = () => writeFileSync(outPath, JSON.stringify({ meta, runs }, null, 2), 'utf8');
+
+  if (pending.length > 0) {
+    const workRoot = mkdtempSync(join(tmpdir(), 'astra-bench-'));
+    meta.workRoot = workRoot;
+    console.error('[bench] preparing isolated DSH host in temp dirs...');
+    const prepared = await prepareHost(workRoot);
+    const host = { ...prepared, workRoot };
+    console.error(`[bench] host ready in ${workRoot}`);
+    await withPlaywright(async ({ newContext }) => {
+      for (const { task, mode, repeat } of pending) {
+        const run = await runOne(host, opts, { task, mode, repeat, newContext });
+        runs.push(run);
+        // Save after every run so a long real-model benchmark keeps completed evidence on disk.
+        save();
+        logRun(run);
+      }
+    });
+  }
+
+  const results = { meta, runs };
+  save();
   console.error(`[bench] results written to ${outPath}`);
 
   const evaluation = evaluateRuns(results, { gate: opts.gate, repeats: opts.repeats, tasks: selectedTasks.map(task => task.id) });
