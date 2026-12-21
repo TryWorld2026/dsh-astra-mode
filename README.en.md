@@ -1,5 +1,9 @@
 # dsh-astra-mode · Astra-style persistent mode for DeepSeek Harness
 
+[![npm](https://img.shields.io/npm/v/dsh-astra-mode.svg)](https://www.npmjs.com/package/dsh-astra-mode)
+[![CI](https://github.com/TryWorld2026/dsh-astra-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/TryWorld2026/dsh-astra-mode/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 > An **∞ button**, a **machine-run acceptance gate**, and **brakes** on top of DSH's native goal loop.
 > It does not run a second loop or touch model/effort controls: goal phase and rounds always come from DSH.
 
@@ -32,16 +36,18 @@ Completion is decided by your test, not by the model.
 Requires DSH `>= 0.3.0-rc.1 < 0.4.0` with the web or desktop profile.
 
 ```bash
-# DSH Desktop: open Plugins → Add plugin, enter the package name, Git repo or local path,
-# then enable and restart. The desktop profile is owned by Electron; do not use the plugin CLI on it.
+# Web/CLI profile: install from npm
+dsh plugin --profile web add dsh-astra-mode
 
-# Web/CLI profile, from a local tarball
+# Web/CLI profile: from a local tarball (offline/development)
 npm pack
 dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
 
-# From npm, once published
-dsh plugin --profile web add dsh-astra-mode
+# DSH Desktop: open Plugins → Add plugin, enter dsh-astra-mode, a Git repo URL or a local path,
+# then enable and restart. The desktop profile is owned by Electron; do not use the plugin CLI on it.
 ```
+
+GitHub repository: <https://github.com/TryWorld2026/dsh-astra-mode> (for Git installs, the `npm install` `prepare` script builds `dist`).
 
 Restart the profile afterwards. On an isolated DSH 0.3.0-rc.4 web profile, `scripts/mock-llm.mjs` drove the full failure/brake path: first acceptance failure denied, three stalled rounds paused the goal, a human resumed it, and the retry passed verification. On desktop DSH 0.3.0-rc.4, a real model was driven through the one-click flow: clicking ∞ only entered pending (no panel), sending an ordinary composer task auto-created a native goal, the model edited the file and called `update_goal(complete)`, the gate actually ran the acceptance command (exit 0, 652 ms), and the UI showed **done · verified** with the output tail.
 

@@ -1,5 +1,9 @@
 # dsh-astra-mode · DSH 的 Astra 风格持久模式
 
+[![npm](https://img.shields.io/npm/v/dsh-astra-mode.svg)](https://www.npmjs.com/package/dsh-astra-mode)
+[![CI](https://github.com/TryWorld2026/dsh-astra-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/TryWorld2026/dsh-astra-mode/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 > 给 DeepSeek Harness（DSH）原生 goal 循环装上一块 **∞ 按钮**、一个 **验收官** 和一副 **刹车**。
 > 不是另起一套持久循环，也不接管模型/推理强度：目标和轮次始终由 DSH 原生 goal 服务驱动。
 
@@ -32,16 +36,18 @@ DSH 0.3 自带的 goal 模式已经会“自己续跑”：你设一个目标，
 要求：DSH `>= 0.3.0-rc.1 < 0.4.0`，web / desktop profile（需要 Web UI）。
 
 ```bash
-# DSH 桌面端：打开 插件 → 添加插件，填入包名、Git 仓库地址或本地路径，启用后重启
-# （桌面 profile 由 Electron 管理，不能直接用 dsh plugin CLI 写入）
+# Web/CLI profile：从 npm 安装
+dsh plugin --profile web add dsh-astra-mode
 
-# Web/CLI profile：本地 tarball
+# Web/CLI profile：从本地 tarball 安装（离线/开发）
 npm pack
 dsh plugin --profile web add ./dsh-astra-mode-0.1.0.tgz
 
-# 已发布到 npm 后
-dsh plugin --profile web add dsh-astra-mode
+# DSH 桌面端：打开 插件 → 添加插件，填入 dsh-astra-mode、Git 仓库地址或本地路径，启用后重启
+# （桌面 profile 由 Electron 管理，不能直接用 dsh plugin CLI 写入）
 ```
+
+GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓库安装时，`npm install` 的 `prepare` 脚本会构建 `dist`）。
 
 安装后重启 DSH 对应 profile。在 DSH 0.3.0-rc.4 的隔离 web profile 上已用 `scripts/mock-llm.mjs`（本地 OpenAI 兼容脚本模型）走通完整失败/刹车链路：验收首次失败拒绝 → 连续 3 轮无进展自动暂停 → 人工恢复 → 再次验收通过。桌面 DSH 0.3.0-rc.4 上另用真实模型走通了一键流程：点击 ∞ 只进入待命、不弹面板 → 普通对话框发送修 bug 任务 → 插件自动创建原生 goal（界面显示运行中）→ 模型修改文件并调用 `update_goal(complete)` → 闸门真实运行验收命令（退出码 0，652 ms）→ 显示“已验收完成”和输出尾部。
 
