@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   DSH_VERSION,
+  PLUGIN_ID,
   REPO_ROOT,
   armAstraAndSend,
   createProfile,
@@ -222,6 +223,31 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
     }
     const outcome = await waitForTerminal({ mode, home: host.home, timeoutMs: opts.timeoutMs });
     const wallMs = Date.now() - wallStart;
+    let timeoutDebug;
+    if (outcome.timeout) {
+      const timeoutRecords = readRecords(host.home);
+      const timeoutGoal = readNativeGoalState(host.home);
+      let marker = null;
+      try {
+        marker = JSON.parse(readFileSync(join(host.home, 'plugin-data', PLUGIN_ID, 'managed-goals.json'), 'utf8'));
+      } catch { /* no marker index */ }
+      timeoutDebug = {
+        records: timeoutRecords.map(rec => ({
+          sessionId: rec.sessionId,
+          phase: rec.phase,
+          goalId: rec.goalId,
+          pauseReason: rec.pauseReason,
+          progress: rec.progress,
+          lastVerify: rec.lastVerify ? { verdict: rec.lastVerify.verdict } : null,
+        })),
+        marker,
+        goal: timeoutGoal
+          ? { goalId: timeoutGoal.goalId, operation: timeoutGoal.operation, phase: timeoutGoal.phase, activation: timeoutGoal.activation, roundsStarted: timeoutGoal.roundsStarted }
+          : null,
+        dshStderrTail: dsh.logs().stderr.slice(-800),
+        sessionFiles: listSessionFiles(host.home).map(file => file.split(/[\\/]/).slice(-2).join('/')),
+      };
+    }
     // Let the JSONL write-behind buffer flush before reading the session log.
     await sleep(700);
 
@@ -262,6 +288,7 @@ async function runOne(host, opts, { task, mode, repeat, newContext }) {
       pluginPauseCode: mode === 'astra' ? (record?.pauseReason?.code ?? null) : null,
       timeout: outcome.timeout,
       ...(hiddenIntact ? {} : { error: 'hidden acceptance script was modified during the run' }),
+      ...(timeoutDebug ? { timeoutDebug } : {}),
     };
   } catch (err) {
     return {
