@@ -1,6 +1,6 @@
 export const PLUGIN_ID = 'dsh-astra-mode';
 export const API_PREFIX = '/api/plugins/astra-mode';
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 export const RECORD_SCHEMA = 4;
 
 /** Lifecycle of a goal that was armed through Astra Mode. The real phase always lives in DSH goals; this mirrors it. */

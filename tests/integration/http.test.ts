@@ -154,7 +154,7 @@ describe('HTTP bridge: state, validation and routing', () => {
     res = await call(ctx, '/state?sessionId=session-1');
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.3.0', record: null, liveGoal: null });
+    expect(res.body.data).toMatchObject({ sessionId: SID, version: '0.4.0', record: null, liveGoal: null });
     expect(res.body.data.config.defaultMaxWallMinutes).toBe(90);
 
     res = await post(ctx, '/arm', { sessionId: SID, objective: '  ', verifyCommand: 'npm test' });

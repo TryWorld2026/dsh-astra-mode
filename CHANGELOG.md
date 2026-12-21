@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — 未发布
+## 0.4.0 — 未发布（0.3.0 候选内容 + 真实模型成熟门槛证据）
 
 ### 可信性修复
 
@@ -21,7 +21,14 @@
 - 新增模型 blocked → 人工确认暂停、自动暂停失败、基线漂移/缺失/恢复重冻结、命令配置冻结、插件关闭暂停、磁盘记录关闭暂停、崩溃后临时放行失效、空洞闸门异常拒绝等对抗性回归测试。
 - 新增 git 工作区快照/回滚单元测试、非 git 目录拒绝回滚、继续时刷新快照、HTTP `/workspace` 与 `/rollback` 校验、面板改动摘要与二次确认回滚测试。
 - 新增记录 `.bak` 恢复、双损坏 fail-closed、删除记录清理 marker 与 `.bak`、`dispose` 暂停孤儿 marker 目标、基线漂移回滚后暂停原因更新等回归测试。
-- 真实 Host E2E（`npm run e2e:host`）四个场景通过与 mock 基准冒烟（`npm run bench -- --model mock --mode both --tasks all --repeats 1 --gate`）通过。
+- 真实 Host E2E（`npm run e2e:host`）四个场景通过（Windows 本机与 GitHub Actions `ubuntu-latest / e2e-host`），mock 基准冒烟（`npm run bench -- --model mock --mode both --tasks all --repeats 1 --gate`）通过。
+- 基准新增 `--provider magpie`（Magpie 网关 `MAGPIE_GATEWAY_KEY`，默认模型 `opencode-go/deepseek-v4.1-flash`）、隐藏验收脚本篡改检测（哈希校验，被改则用原始脚本复验并判该 run 失败）、每 run 落盘与 `--resume` 断点续跑、超时诊断字段；`--model real` 在缺少凭据时仍以 `BENCH_MISSING_CREDENTIAL`（退出码 2）拒绝回退 mock。
+
+### 真实模型基准（0.4.0 成熟门槛）
+
+- 模型与宿主：`opencode-go/deepseek-v4.1-flash`（Magpie 网关 `http://127.0.0.1:3425/v1`）经 DSH `0.3.0-rc.4` Web Host，20 任务 × native/astra 两模式 × 2 repeats = 80 runs，0 超时/0 错误，隐藏验收与插件记录均独立采集。
+- 结果（见 `bench/report.md`；报告由本提交前的同一代码以 0.3.0 版本号运行生成）：native 39/40（97.5%）、假完成 1（`url-query-merge`）；astra 40/40（100.0%）、假完成 0、40/40 由闸门验收通过（`complete-verified`）、0 人工介入；中位墙钟 native 29.15s vs astra 25.02s；中位 token 124,303 vs 119,831；总 token 5,529,405 vs 4,776,707。门禁六条全部 PASS（覆盖 20×2×2、假完成 0、成功率不低于 native 且 ≥75%、中位墙钟 ≤2×native、每任务人工介入 ≤ native+0.5）。
+- 注意：样本为 20 个合成任务 × 2 次，单一模型与单一 DSH 版本，报告用 mock 的 `bench/report.md` 已被真实模型报告替换；该结果支持“0.4.0 可发布候选”的定位，不等于长期/跨项目保证。
 
 ## 0.2.1 — 2026-12-21
 
