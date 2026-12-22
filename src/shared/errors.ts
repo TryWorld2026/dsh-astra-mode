@@ -25,6 +25,7 @@ export function statusForCode(code: string): number {
     case 'GOAL_NOT_ACTIVE':
     case 'ROUND_LIMIT':
     case 'NO_SHELL':
+    case 'NO_WORKSPACE_BASELINE':
       return 409;
     default:
       return 500;

@@ -7,6 +7,8 @@
 > 给 DeepSeek Harness（DSH）原生 goal 循环装上一块 **∞ 按钮**、一个 **验收官** 和一副 **刹车**。
 > 不是另起一套持久循环，也不接管模型/推理强度：目标和轮次始终由 DSH 原生 goal 服务驱动。
 
+> **0.4.0 定位（实验版 / 自用工具，尚无真实用户验证）**：它是“无人值守跑 DSH goal 时的验收闸门”，不提升模型能力，也不宣称与任何闭源“持久模式”等价。真实模型基准（20 个合成任务 × native/astra × 2 次 = 80 runs，`opencode-go/deepseek-v4.1-flash` via DSH 0.3.0-rc.4）：astra 40/40 隐藏验收通过、0 假完成；native 39/40、1 假完成；门槛 6/6 通过。样本小且单一模型/宿主版本，详见 `bench/report.md` 与“已知限制”。
+
 [English README](./README.en.md)
 
 ![DSH 桌面端 0.2.1 真实运行：模型修好 cube 函数，验收退出码 0、耗时 754 ms、0 次失败](docs/screenshots/verified-panel.png)
@@ -35,6 +37,14 @@ DSH 0.3 自带的 goal 模式已经会“自己续跑”：你设一个目标，
 
 “完成”由测试说了算，不由模型说了算。
 
+0.4.0 追加的保障：
+
+- **模型报“受阻”不再静默结束**：`update_goal(blocked)` 被闸门转成原生暂停（原因 `model-blocked`），由你决定继续、强制完成或清除。
+- **冻结验收基线**：武装/继续时记录验收命令、工作目录、git HEAD 与受保护测试/夹具/配置/脚本的 sha256；模型改动它们想绕过验收会被拒绝并暂停（`baseline-changed`）；缺少基线的记录暂停为 `baseline-missing`；点“继续”即按当前文件重新冻结。
+- **工作区快照与一键回滚**：非侵入式 git 快照（不改你的 index/refs/stash）；面板查看相对快照的改动文件，并可回滚（先暂停运行中的目标）。
+- **记录损坏/丢失 fail-closed**：主记录 + `.bak` + `session→goalId` 所有权索引；两处都坏或记录丢失时拒绝放行完成并尽力暂停仍 armed 的原生目标。
+- **插件卸载/禁用/宿主崩溃**：暂停所有仍 active+armed 的托管目标，重启后不会自动续跑。
+
 ## 安装
 
 要求：DSH `>= 0.3.0-rc.1 < 0.4.0`，web / desktop profile（需要 Web UI）。
@@ -45,7 +55,7 @@ dsh plugin --profile web add dsh-astra-mode
 
 # Web/CLI profile：从本地 tarball 安装（离线/开发）
 npm pack
-dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
+dsh plugin --profile web add ./dsh-astra-mode-0.4.0.tgz
 
 # DSH 桌面端：打开 插件 → 添加插件，填入 dsh-astra-mode、Git 仓库地址或本地路径，启用后重启
 # （桌面 profile 由 Electron 管理，不能直接用 dsh plugin CLI 写入）
@@ -131,9 +141,15 @@ GitHub 仓库：<https://github.com/TryWorld2026/dsh-astra-mode>（从 Git 仓�
 ```bash
 npm install
 npm run typecheck
-npm test          # vitest：8 个测试文件、118 个用例
+npm test          # vitest：11 个测试文件、157 个用例
 npm run build     # tsup：host ESM → dist/index.js，client CJS（window.__ModuleLoader__）→ dist/client/index.js
 npm run check     # typecheck + test + build
+npm run e2e:host  # 真实 DSH Web Host E2E（临时 DSH_HOME 安装 dsh 0.3.0-rc.4 + 打包插件 + mock LLM，4 个场景）
+npm run bench -- --model mock --mode both --tasks all --repeats 1 --gate   # 基准 harness 冒烟
+# 真实模型基准（缺凭据以 BENCH_MISSING_CREDENTIAL 退出码 2 拒绝回退 mock）：
+#   --provider deepseek 需 DEEPSEEK_API_KEY（默认模型 deepseek-flash）
+#   --provider magpie   需 MAGPIE_GATEWAY_KEY（默认模型 opencode-go/deepseek-v4.1-flash）
+npm run bench -- --model real --provider magpie --mode both --tasks all --repeats 2 --gate
 ```
 
 目录结构：
@@ -143,7 +159,9 @@ src/
   index.ts                 host 入口：配置、订阅 goal 事件、注册工具钩子/提示、挂载 HTTP
   host/governor.ts         核心：托管记录、验收闸门、墙钟/停滞刹车、状态快照
   host/http.ts             /api/plugins/astra-mode 路由与 SSE（基于 DSH webServer）
-  host/store.ts            插件数据目录持久化（原子写、schema v1→v2 迁移）
+  host/store.ts            插件数据目录持久化（原子写、.bak 备份、所有权索引、schema 迁移）
+  host/baseline.ts         验收基线冻结与漂移检测（受保护文件 sha256 + git HEAD）
+  host/workspace.ts        git 工作区非侵入式快照、改动摘要与回滚
   client/index.tsx         注册 conversation.input.left 与 settings.section 槽位
   client/AstraDock.tsx     ∞ 按钮与弹层
   client/AstraSettings.tsx 设置页
@@ -151,9 +169,12 @@ src/
   client/styles.ts         样式注入（引用计数）
   shared/                  类型、默认配置、错误、中英文文案
 tests/
-  integration/governor.test.ts  使用真实 cordis + dsh-goal + dsh-tools + dsh-system-prompt 的集成测试
-  client/                       API、一键待命、弹层与设置组件测试
-scripts/mock-llm.mjs            隔离 E2E 用的本地 OpenAI 兼容脚本模型（非运行时依赖）
+  unit/                    基线、存储、工作区、默认配置单元测试
+  integration/             governor / http / plugin 集成与对抗性回归测试
+  client/                  API、一键待命、弹层与设置组件测试
+e2e/                       真实 DSH Web Host 自动化 E2E（run-e2e.mjs + harness.mjs + fixtures）
+bench/                     20 任务外部基准、门槛评估与报告（run-benchmark.mjs、evaluate.mjs、tasks.mjs）
+scripts/mock-llm.mjs       隔离 E2E / 基准用的本地 OpenAI 兼容脚本模型（非运行时依赖）
 ```
 
 ## 已知限制
@@ -163,7 +184,9 @@ scripts/mock-llm.mjs            隔离 E2E 用的本地 OpenAI 兼容脚本模�
 - 一键待命只针对本会话下一条普通用户文本消息，不持久化，也不会替其他来源（子智能体、定时任务等）建目标。
 - 验收命令是你在会话工作目录里授权的任意 shell 命令，请自己保证它安全、幂等、不会在失败时破坏工作区。
 - 轮数是 DSH 语义下的 goal 轮次，不等于 token 消耗；目前没有费用上限。
-- 真实浏览器 E2E 已在隔离 mock 环境和桌面 DSH 的真实模型上手工走通（见“安装”节），但尚未固化为一键自动化脚本或 CI；真实模型是否及时调用 `update_goal` 取决于模型行为，验收闸门只在它声明完成时兜底，不能替代模型自身能力。
+- 真实 DSH Web Host E2E 已脚本化并在 CI 运行（`npm run e2e:host`，mock 模型驱动）；真实模型只在基准的 20 个合成任务上跑过，尚未在真实仓库/真实用户任务上验证。
+- 没有按项目区分的验收命令（仅一个全局默认命令）、没有验收命令预检、没有 token/费用预算、没有审计历史。
+- 真实模型是否及时调用 `update_goal` 取决于模型行为，验收闸门只在它声明完成时兜底，不能替代模型自身能力；基准侧对隐藏验收脚本做了哈希防篡改，插件侧只保护受保护文件清单内的文件。
 
 ## License
 

@@ -8,6 +8,7 @@ import path from 'node:path'
 
 const port = Number(process.env.ASTRA_MOCK_PORT ?? 62801)
 const logDir = path.resolve(process.argv[2] ?? '.e2e-mock')
+const scenarioFile = process.env.ASTRA_MOCK_SCENARIO ? path.resolve(process.env.ASTRA_MOCK_SCENARIO) : null
 fs.mkdirSync(logDir, { recursive: true })
 const logFile = path.join(logDir, 'requests.jsonl')
 let counter = 0
@@ -50,7 +51,85 @@ function parseGoal(text) {
   return null
 }
 
+/** Scripted steps from ASTRA_MOCK_SCENARIO; null keeps the default goal-playing mock. */
+function loadScenario() {
+  if (!scenarioFile) return null
+  try {
+    const data = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'))
+    return Array.isArray(data?.steps) ? data.steps : null
+  } catch {
+    return null
+  }
+}
+
+function toolNameOf(messages, index) {
+  const m = messages[index]
+  let name = m?.name
+  if (!name && m?.tool_call_id) {
+    for (let j = index - 1; j >= 0; j--) {
+      const hit = (messages[j]?.tool_calls ?? []).find(c => c.id === m.tool_call_id)
+      if (hit) { name = hit.function?.name; break }
+    }
+  }
+  return name
+}
+
+function latestGoalFromMessages(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role !== 'tool') continue
+    const name = toolNameOf(messages, i)
+    if (name !== 'get_goal' && name !== 'create_goal') continue
+    const goal = parseGoal(flattenContent(messages[i].content))
+    if (goal) return goal
+  }
+  return null
+}
+
+/** Replace {"$goal": true} in any object with goal_id and revision from the latest parsed goal. */
+function expandGoalArgs(value, goal) {
+  if (Array.isArray(value)) return value.map(item => expandGoalArgs(item, goal))
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (key === '$goal' && item === true) {
+        if (goal) {
+          out.goal_id = goal.id
+          out.revision = goal.revision
+        }
+        continue
+      }
+      out[key] = expandGoalArgs(item, goal)
+    }
+    return out
+  }
+  return value
+}
+
+function decideScenario(body) {
+  const steps = loadScenario()
+  if (!steps) return null
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  // One assistant message is appended per round-trip, so its count is the step cursor.
+  const index = messages.filter(m => m?.role === 'assistant').length
+  const goal = latestGoalFromMessages(messages) ?? lastGoal
+  if (goal) lastGoal = goal
+  const step = steps[index]
+  if (!step) return { kind: 'text', text: '任务完成。', why: 'scenario exhausted at step ' + index }
+  const delayMs = typeof step.delayMs === 'number' && step.delayMs > 0 ? step.delayMs : 0
+  if (typeof step.tool === 'string') {
+    return { kind: 'tool', name: step.tool, args: expandGoalArgs(step.args ?? {}, goal), why: 'scenario step ' + index, ...(delayMs > 0 ? { delayMs } : {}) }
+  }
+  if (typeof step.text === 'string') {
+    return { kind: 'text', text: step.text, why: 'scenario step ' + index, ...(delayMs > 0 ? { delayMs } : {}) }
+  }
+  return { kind: 'text', text: '任务完成。', why: 'scenario step ' + index + ' unrecognized' }
+}
+
 function decide(body) {
+  return decideScenario(body) ?? decideDefault(body)
+}
+
+function decideDefault(body) {
   const messages = Array.isArray(body.messages) ? body.messages : []
   const lastMessage = messages[messages.length - 1]
   if (lastMessage?.role === 'user') {
@@ -76,20 +155,28 @@ function decide(body) {
 }
 
 function sse(res, id, model, deltas, finishReason, usage) {
-  const send = obj => res.write('data: ' + JSON.stringify(obj) + '\n\n')
+  // A killed host may leave the response socket closed; never crash the mock over it.
+  if (res.destroyed || res.writableEnded) return
+  const write = text => {
+    if (res.destroyed || res.writableEnded) return
+    try { res.write(text) } catch { /* client went away */ }
+  }
+  const send = obj => write('data: ' + JSON.stringify(obj) + '\n\n')
   const base = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model }
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive',
-  })
+  try {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+    })
+  } catch { return }
   for (const delta of deltas) {
     send({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
   }
   send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })
   if (usage) send({ ...base, choices: [], usage })
-  res.write('data: [DONE]\n\n')
-  res.end()
+  write('data: [DONE]\n\n')
+  try { res.end() } catch { /* client went away */ }
 }
 
 const server = http.createServer((req, res) => {
@@ -124,20 +211,26 @@ const server = http.createServer((req, res) => {
       model: body.model,
       stream: body.stream,
       toolNames: (body.tools ?? []).map(t => t.function?.name),
+      scenario: scenarioFile !== null,
       lastMessages: (body.messages ?? []).slice(-4).map(m => ({ role: m.role, name: m.name, tool_call_id: m.tool_call_id, content: flattenContent(m.content).slice(0, 1200), tool_calls: m.tool_calls })),
       decision,
     }) + '\n')
     const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }
     const model = body.model ?? 'mock-model'
-    if (decision.kind === 'tool') {
-      sse(res, id, model, [
-        { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_mock_' + counter, type: 'function', function: { name: decision.name, arguments: JSON.stringify(decision.args) } }] },
-      ], 'tool_calls', usage)
-    } else {
-      sse(res, id, model, [
-        { role: 'assistant', content: decision.text },
-      ], 'stop', usage)
+    const respond = () => {
+      if (decision.kind === 'tool') {
+        sse(res, id, model, [
+          { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_mock_' + counter, type: 'function', function: { name: decision.name, arguments: JSON.stringify(decision.args) } }] },
+        ], 'tool_calls', usage)
+      } else {
+        sse(res, id, model, [
+          { role: 'assistant', content: decision.text },
+        ], 'stop', usage)
+      }
     }
+    const delayMs = typeof decision.delayMs === 'number' && decision.delayMs > 0 ? decision.delayMs : 0
+    if (delayMs > 0) setTimeout(respond, delayMs)
+    else respond()
   })
 })
 server.listen(port, '127.0.0.1', () => {

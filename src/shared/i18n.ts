@@ -65,6 +65,15 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'label.verifyStreak': { zh: '当前连续验收失败 {n} / {max} 次', en: '{n} / {max} acceptance failures in a row' },
   'label.rounds': { zh: '目标轮次 {n} / {max}', en: 'Goal rounds {n} / {max}' },
   'label.noVerifySet': { zh: '验收闸门：未配置（仅续跑 + 刹车）', en: 'Gate: not configured (continuation + brakes only)' },
+  'label.workspace': { zh: '工作区改动（相对上次快照）', en: 'Workspace changes since last snapshot' },
+  'workspace.clean': { zh: '没有检测到未提交改动。', en: 'No uncommitted changes detected.' },
+  'workspace.changed': { zh: '检测到 {n} 个文件改动；回滚会先暂停目标，再恢复这些文件。', en: '{n} changed file(s); rolling back pauses the goal first, then restores them.' },
+  'btn.rollback': { zh: '回滚工作区…', en: 'Roll back workspace…' },
+  'btn.confirmRollback': { zh: '确认回滚并暂停目标', en: 'Confirm rollback and pause' },
+  'confirm.rollback': {
+    zh: '回滚会把工作区恢复到上次开始或继续时的快照：改动文件还原，之后新增的非忽略文件会被删除。不会改动 git 历史或已忽略文件。',
+    en: 'Rollback restores the workspace to the last arm/resume snapshot: modified files are restored and non-ignored files added since then are deleted. Git history and ignored files are untouched.',
+  },
   'label.verifySet': { zh: '验收闸门：退出码 0 才放行“完成”', en: 'Gate: “complete” is accepted only after exit code 0' },
   'label.tools': { zh: '进展信号：{tools}', en: 'Progress signals: {tools}' },
   'pause.wall-time': {
@@ -78,6 +87,18 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'pause.verify-failures': {
     zh: '连续 {failures} 次验收未通过（上限 {limit} 次），已自动暂停。点“继续”会清零计数；修好后再让模型继续。',
     en: 'Acceptance failed {failures} times in a row (limit {limit}), so it paused itself. “Resume” resets the streak; make real fixes before continuing.',
+  },
+  'pause.model-blocked': {
+    zh: '模型报告受阻，已转为暂停等待你确认：{message}。点“继续”让它接着做，或选择强制完成 / 清除目标。',
+    en: 'The model reported a blocker; the goal paused for your confirmation: {message}. Resume to let it continue, or force-complete / clear the goal.',
+  },
+  'pause.baseline-changed': {
+    zh: '验收基线发生变化（{message}），已自动暂停。检查改动后点“继续”会按当前文件重新冻结基线（代表你认可当前测试与配置）。',
+    en: 'The acceptance baseline drifted ({message}), so the goal paused. After checking the changes, Resume re-freezes the baseline from the current files (you are approving them).',
+  },
+  'pause.baseline-missing': {
+    zh: '这个目标缺少冻结的验收基线（旧版本记录或基线丢失），已暂停。确认当前测试与配置可信后点“继续”重新冻结。',
+    en: 'This goal has no frozen acceptance baseline (older record or lost snapshot), so it paused. Confirm the current tests and config, then Resume to freeze them.',
   },
   'pause.user': { zh: '你手动暂停了目标。', en: 'You paused the goal.' },
   'pause.host': {
@@ -113,6 +134,9 @@ const STRINGS: Record<string, { zh: string; en: string }> = {
   'error.GOAL_NOT_ACTIVE': { zh: '目标已不在运行状态，本次操作未生效。请先恢复目标。', en: 'The goal is no longer active, so nothing changed. Resume it first.' },
   'error.ROUND_LIMIT': { zh: '已达到最大轮数上限，DSH 不再续跑。请清除后重新开始，或调大轮数。', en: 'The goal reached its maximum rounds; DSH will not continue it. Clear it and start again with a larger limit.' },
   'error.GOAL_API_ERROR': { zh: 'DSH 目标服务返回错误：{detail}', en: 'The DSH goal service returned an error: {detail}' },
+  'error.NO_WORKSPACE_BASELINE': { zh: '这个目标没有可用的 git 工作区快照（会话目录不是 git 仓库，或快照失败），无法回滚。', en: 'This goal has no usable git workspace snapshot (the session directory is not a git repository, or snapshotting failed), so it cannot be rolled back.' },
+  'error.ROLLBACK_FAILED': { zh: '回滚失败：{detail}', en: 'Rollback failed: {detail}' },
+  'error.WORKDIR_ERROR': { zh: '无法解析会话工作目录：{detail}', en: 'Cannot resolve the session working directory: {detail}' },
   'error.NO_SHELL': { zh: '目标配置了验收命令，但当前环境没有可用的 shell 服务，无法验收。', en: 'A verification command is configured, but this environment has no shell service.' },
   'error.NETWORK': { zh: '无法连接插件后台：{detail}', en: 'Cannot reach the plugin backend: {detail}' },
   'error.BAD_JSON': { zh: '请求体不是合法 JSON。', en: 'Request body is not valid JSON.' },

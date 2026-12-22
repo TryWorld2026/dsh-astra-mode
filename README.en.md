@@ -7,6 +7,8 @@
 > An **∞ button**, a **machine-run acceptance gate**, and **brakes** on top of DSH's native goal loop.
 > It does not run a second loop or touch model/effort controls: goal phase and rounds always come from DSH.
 
+> **0.4.0 status (experimental / personal-use tool, no real-user validation yet)**: it is an acceptance gate for unattended DSH goal runs. It does not make the model stronger and does not claim parity with any closed "persistent mode". Real-model benchmark (20 synthetic tasks x native/astra x 2 repeats = 80 runs, `opencode-go/deepseek-v4.1-flash` via DSH 0.3.0-rc.4): astra passed 40/40 hidden acceptance tests with 0 false completes; native passed 39/40 with 1 false complete; all 6 gate checks passed. Small sample, one model and one host version — see `bench/report.md` and Limitations.
+
 [中文 README](./README.md)
 
 ![Real DSH Desktop 0.2.1 run: the model fixed the cube function, acceptance exited 0 in 754 ms with 0 failures](docs/screenshots/verified-panel.png)
@@ -35,6 +37,14 @@ DSH 0.3's native goal mode already continues a goal round after round. Two thing
 
 Completion is decided by your test, not by the model.
 
+Additional guarantees in 0.4.0:
+
+- **A model-reported block no longer silently ends a goal**: `update_goal(blocked)` is turned into a native pause (`model-blocked`); you decide whether to resume, force-complete or clear.
+- **Frozen verification baseline**: arming or resuming records the verify command, workdir, git HEAD and sha256 of protected tests/fixtures/config/scripts. Weakening them before completion is denied and paused (`baseline-changed`); records without a baseline pause as `baseline-missing`; Resume refreezes against the current files.
+- **Workspace snapshot and one-click rollback**: non-invasive git snapshot (your index/refs/stash untouched); the panel lists changed files against the snapshot and can roll back (pausing a running goal first).
+- **Fail-closed records**: primary record + `.bak` + `session -> goalId` ownership index; if both copies are unreadable or the record is gone, completion is denied and any still-armed native goal is paused.
+- **Plugin dispose / disable / host crash**: every still active+armed managed goal is paused; nothing auto-resumes after a restart.
+
 ## Install
 
 Requires DSH `>= 0.3.0-rc.1 < 0.4.0` with the web or desktop profile.
@@ -45,7 +55,7 @@ dsh plugin --profile web add dsh-astra-mode
 
 # Web/CLI profile: from a local tarball (offline/development)
 npm pack
-dsh plugin --profile web add ./dsh-astra-mode-0.2.1.tgz
+dsh plugin --profile web add ./dsh-astra-mode-0.4.0.tgz
 
 # DSH Desktop: open Plugins → Add plugin, enter dsh-astra-mode, a Git repo URL or a local path,
 # then enable and restart. The desktop profile is owned by Electron; do not use the plugin CLI on it.
@@ -113,8 +123,15 @@ Config keys and defaults: `maxWallMinutesCeil` 1440, `maxStallRoundsCeil` 50, `m
 ```bash
 npm install
 npm run typecheck
-npm test        # 8 files, 118 tests
+npm test        # 11 files, 157 tests
 npm run build   # host ESM + client CJS (window.__ModuleLoader__)
+npm run check   # typecheck + test + build
+npm run e2e:host  # real DSH Web Host E2E (temp DSH_HOME, pinned dsh 0.3.0-rc.4, packed plugin, mock LLM, 4 scenarios)
+npm run bench -- --model mock --mode both --tasks all --repeats 1 --gate   # harness smoke
+# real-model benchmark (missing credentials exit 2 with BENCH_MISSING_CREDENTIAL; never falls back to mock):
+#   --provider deepseek requires DEEPSEEK_API_KEY (default model deepseek-flash)
+#   --provider magpie   requires MAGPIE_GATEWAY_KEY (default model opencode-go/deepseek-v4.1-flash)
+npm run bench -- --model real --provider magpie --mode both --tasks all --repeats 2 --gate
 ```
 
 ## Limitations
@@ -124,7 +141,9 @@ npm run build   # host ESM + client CJS (window.__ModuleLoader__)
 - One-click pending applies only to this session's next ordinary user text message, is not persisted, and never creates goals for other sources (subagents, scheduled tasks).
 - The acceptance command is arbitrary shell you authorize in the session working directory; keep it safe and idempotent.
 - Rounds are DSH goal rounds, not tokens; there is no cost cap yet.
-- Full browser-driven runs were performed manually on isolated mock and real desktop DSH 0.3.0-rc.4 environments (see Install). They are not yet a one-click CI script. Real models must still choose to call `update_goal`; the gate only guards the completion claim.
+- Real DSH Web Host E2E is scripted and runs in CI (`npm run e2e:host`, mock-model driven); real models have only been run through the benchmark's 20 synthetic tasks, not on real repositories or real user tasks.
+- No per-project verify command (one global default only), no verify-command preflight, no token/cost budget, no audit history.
+- Real models must still choose to call `update_goal`; the gate only guards the completion claim. The benchmark hashes the hidden acceptance script against tampering; the plugin only protects files listed in its protected set.
 
 ## License
 

@@ -175,6 +175,14 @@ export function createBridge(deps: BridgeDeps): Bridge {
         return;
       }
 
+      if (pathname === '/workspace') {
+        if (method !== 'GET') throw new AstraError('METHOD_NOT_ALLOWED', 'GET required', 405);
+        const sessionId = requireSessionId(url.searchParams.get('sessionId'));
+        const agent = requireAgent(sessionId);
+        ok(res, { workspace: governor.workspaceSummary(agent) });
+        return;
+      }
+
       if (pathname === '/config') {
         if (method === 'GET') {
           ok(res, { config: governor.getConfig() });
@@ -231,6 +239,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
         case '/force-complete': {
           if (body.confirm !== true) throw new AstraError('VALIDATION', 'force-complete requires confirm=true', 400);
           ok(res, await governor.forceComplete(agent));
+          return;
+        }
+        case '/rollback': {
+          if (body.confirm !== true) throw new AstraError('VALIDATION', 'rollback requires confirm=true', 400);
+          ok(res, await governor.rollbackWorkspace(agent));
           return;
         }
         default:

@@ -1,7 +1,7 @@
 {
   "name": "dsh-astra-mode",
-  "version": "0.2.1",
-  "description": "Astra-style persistent mode for DeepSeek Harness: an infinity switch on top of the native goal loop, with a machine-run acceptance gate and wall-clock / stall brakes.",
+  "version": "0.4.0",
+  "description": "Acceptance-gated persistent mode for DeepSeek Harness: an infinity switch on the native goal loop with machine-run acceptance, frozen baseline, workspace rollback and wall-clock / stall brakes.",
   "license": "MIT",
   "author": "tryworld",
   "repository": {
@@ -78,6 +78,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "npm run typecheck && npm test && npm run build",
+    "e2e:host": "npm run build && node e2e/run-e2e.mjs",
+    "bench": "node bench/run-benchmark.mjs",
     "prepare": "npm run build"
   },
   "peerDependencies": {
@@ -127,6 +129,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "happy-dom": "^20.0.0",
+    "playwright": "1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsup": "^8.5.0",

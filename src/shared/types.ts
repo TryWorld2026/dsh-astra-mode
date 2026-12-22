@@ -1,7 +1,7 @@
 export const PLUGIN_ID = 'dsh-astra-mode';
 export const API_PREFIX = '/api/plugins/astra-mode';
-export const VERSION = '0.2.1';
-export const RECORD_SCHEMA = 2;
+export const VERSION = '0.4.0';
+export const RECORD_SCHEMA = 4;
 
 /** Lifecycle of a goal that was armed through Astra Mode. The real phase always lives in DSH goals; this mirrors it. */
 export type AstraPhase =
@@ -12,7 +12,16 @@ export type AstraPhase =
   | 'complete-unverified'
   | 'blocked';
 
-export type PauseCode = 'wall-time' | 'stall' | 'verify-failures' | 'user' | 'host' | 'external';
+export type PauseCode =
+  | 'wall-time'
+  | 'stall'
+  | 'verify-failures'
+  | 'model-blocked'
+  | 'baseline-changed'
+  | 'baseline-missing'
+  | 'user'
+  | 'host'
+  | 'external';
 
 export interface PauseReason {
   code: PauseCode;
@@ -21,6 +30,9 @@ export interface PauseReason {
   stallRounds?: number;
   failures?: number;
   limit?: number;
+  /** Human-readable detail, e.g. the model's blocked reason or the drifted protected files. */
+  message?: string;
+  files?: string[];
 }
 
 export interface VerifyConfig {
@@ -47,12 +59,68 @@ export interface ProgressState {
   stallRounds: number;
 }
 
+/**
+ * Non-invasive git snapshot of the working tree when a goal is armed or a human
+ * resumes it. Built with a temporary index, so the user's index and working tree
+ * are untouched. Used for change summaries and explicit rollback.
+ */
+export interface WorkspaceBaseline {
+  available: boolean;
+  capturedAt: number;
+  repoRoot?: string;
+  workdirPrefix?: string;
+  head?: string | null;
+  /** Git tree hash of the working tree at capture time. */
+  tree?: string;
+  /** Dangling commit object pointing at the tree, for traceability. */
+  commit?: string;
+  reason?: string;
+}
+
+export interface WorkspaceChange {
+  status: 'added' | 'modified' | 'deleted';
+  path: string;
+}
+
+export interface WorkspaceSummary {
+  available: boolean;
+  repoRoot?: string;
+  capturedAt?: number;
+  changes: WorkspaceChange[];
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface WorkspaceRollbackResult {
+  ok: boolean;
+  changes: WorkspaceChange[];
+  error?: string;
+}
+
+/**
+ * Frozen verification inputs captured when a goal is armed (or when a human
+ * resumes and thereby approves the current state). The acceptance gate refuses
+ * to complete a goal if the working directory or any protected test/config file
+ * drifts from this snapshot.
+ */
+export interface VerifyBaseline {
+  capturedAt: number;
+  workdir: string;
+  gitHead: string | null;
+  /** Relative posix path -> sha256 of the protected test/config file. */
+  files: Record<string, string>;
+}
+
 export interface ManagedGoalRecord {
   schema: number;
   sessionId: string;
   goalId: string;
   objective: string;
   verify: VerifyConfig | null;
+  /** Frozen acceptance inputs; null when no verification command is configured. */
+  baseline: VerifyBaseline | null;
+  /** Git working-tree snapshot for change summary and rollback; null for legacy records. */
+  workspace: WorkspaceBaseline | null;
   maxWallMinutes: number;
   maxStallRounds: number;
   maxGoalRounds: number;
